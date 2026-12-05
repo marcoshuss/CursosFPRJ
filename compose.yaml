@@ -1,0 +1,29 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8087:8000"
+    environment:
+      DB_HOST: db
+      DB_NAME: cursos
+      DB_USER: cursos
+      DB_PASSWORD: ${DB_PASSWORD:-fprj-local}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: cursos
+      MARIADB_USER: cursos
+      MARIADB_PASSWORD: ${DB_PASSWORD:-fprj-local}
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - data:/var/lib/mysql
+volumes:
+  data:
