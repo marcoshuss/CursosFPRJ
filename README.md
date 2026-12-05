@@ -32,3 +32,9 @@ docker compose exec app php bin/admin.php migrate
 A migração inclui o catálogo estadual de graduações e a Região Norte. Para cadastrar outra região, use `docker compose exec app php bin/admin.php add-region "Nome da região"`.
 
 Abra **Cursos** no painel, crie um rascunho e preencha os dados, preços por graduação e programação. Em **Revisão**, confira a prévia, anexe opcionalmente um PDF de até 5 MB e publique. Um curso encerrado mantém o link público. Inscrições e pagamentos serão implementados em etapa posterior. Datas e horários do curso são informados no fuso America/Sao_Paulo.
+
+## Ponto de retomada
+
+- **Etapa 1 concluída.** Login e saída de administradores, autorização por perfil e região e interface Material UI.
+- **Etapa 2 concluída.** Rascunho, preços por graduação, programação, prévia, PDF, publicação e encerramento de cursos. O fluxo foi homologado pela API e no Chrome.
+- **Próxima etapa.** Planejar o cadastro federativo e o fluxo de inscrições antes de implementar. A confirmação de inscrições, a reserva de vagas, o Pix e a análise de comprovantes estão pendentes.
