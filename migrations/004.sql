@@ -1,0 +1,1 @@
+ALTER TABLE course_activities ADD COLUMN IF NOT EXISTS maps_url VARCHAR(2048) NULL;

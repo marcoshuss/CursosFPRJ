@@ -15,7 +15,7 @@ function database(): PDO
 function permitted(PDO $db, array $admin, string $area, ?int $region = null): bool
 {
     $areas = [
-        'administrator' => ['configuration', 'courses', 'finance', 'attendance'],
+        'administrator' => ['configuration', 'courses', 'athletes', 'finance', 'attendance'],
         'state_manager' => ['courses', 'finance', 'attendance'],
         'finance' => ['finance'],
         'attendance' => ['attendance'],

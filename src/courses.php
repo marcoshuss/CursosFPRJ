@@ -75,12 +75,9 @@ function courseInput(PDO $db, array $input): array
         'seats' => courseNumber($input['seats'] ?? null, 1, 1000000),
         'allow_other_regions' => (int) (($input['allow_other_regions'] ?? false) === true),
         'requirements' => courseText($input, 'requirements', 10000),
-        'contact_name' => courseText($input, 'contact_name', 120),
-        'contact_email' => courseText($input, 'contact_email', 254),
-        'contact_phone' => courseText($input, 'contact_phone', 40),
     ];
 
-    $catalog = array_column(courseRows($db, 'SELECT id FROM graduations'), 'id');
+    $catalog = array_column(courseRows($db, 'SELECT id FROM graduations WHERE active = TRUE'), 'id');
     $graduation = static function (mixed $value) use ($catalog): int {
         $id = courseNumber($value);
         if ($id === null || !in_array($id, $catalog, false)) {
@@ -90,18 +87,42 @@ function courseInput(PDO $db, array $input): array
     };
 
     $prices = [];
-    foreach (courseList($input, 'prices', 100) as $row) {
-        if (!is_array($row)) {
-            throw new InvalidArgumentException('Preço inválido.');
+    if (array_key_exists('price_groups', $input)) {
+        $groups = [];
+        foreach (courseList($input, 'price_groups', 100) as $group) {
+            if (!is_array($group)) {
+                throw new InvalidArgumentException('Grupo de preço inválido.');
+            }
+            $amount = courseNumber($group['amount_cents'] ?? null, 0);
+            $ids = array_map($graduation, courseList($group, 'graduation_ids', 100));
+            foreach ($ids as $id) {
+                if (array_key_exists($id, $prices)) {
+                    throw new InvalidArgumentException('Cada graduação pode pertencer a apenas um grupo de preço.');
+                }
+                $prices[$id] = $amount;
+            }
+            $groups[] = [
+                'name' => courseText($group, 'name', 120),
+                'amount_cents' => $amount,
+                'graduation_ids' => $ids,
+            ];
         }
-        if (($row['graduation_id'] ?? '') === '' && ($row['amount_cents'] ?? '') === '') {
-            continue;
+        $course['price_groups'] = json_encode($groups, JSON_THROW_ON_ERROR);
+    } else {
+        $course['price_groups'] = null;
+        foreach (courseList($input, 'prices', 100) as $row) {
+            if (!is_array($row)) {
+                throw new InvalidArgumentException('Preço inválido.');
+            }
+            if (($row['graduation_id'] ?? '') === '' && ($row['amount_cents'] ?? '') === '') {
+                continue;
+            }
+            $id = $graduation($row['graduation_id'] ?? null);
+            if (array_key_exists($id, $prices)) {
+                throw new InvalidArgumentException('Informe apenas um preço por graduação.');
+            }
+            $prices[$id] = courseNumber($row['amount_cents'] ?? null, 0);
         }
-        $id = $graduation($row['graduation_id'] ?? null);
-        if (array_key_exists($id, $prices)) {
-            throw new InvalidArgumentException('Informe apenas um preço por graduação.');
-        }
-        $prices[$id] = courseNumber($row['amount_cents'] ?? null, 0);
     }
 
     $periods = [];
@@ -114,10 +135,16 @@ function courseInput(PDO $db, array $input): array
             if (!is_array($activity)) {
                 throw new InvalidArgumentException('Atividade inválida.');
             }
+            $mapsUrl = courseText($activity, 'maps_url', 2048);
+            if ($mapsUrl !== '' && (!filter_var($mapsUrl, FILTER_VALIDATE_URL)
+                || !preg_match('~^https://(?:maps\.app\.goo\.gl/|goo\.gl/maps/|maps\.google\.com(?:\.br)?[/?]|(?:www\.)?google\.com(?:\.br)?/maps(?:[/?]|$))~i', $mapsUrl))) {
+                throw new InvalidArgumentException('Informe um link HTTPS válido do Google Maps.');
+            }
             $activities[] = [
                 'title' => courseText($activity, 'title', 160),
                 'instructor' => courseText($activity, 'instructor', 120),
                 'location' => courseText($activity, 'location', 160),
+                'maps_url' => $mapsUrl === '' ? null : $mapsUrl,
                 'starts_at' => courseDate($activity, 'starts_at', 'H:i'),
                 'ends_at' => courseDate($activity, 'ends_at', 'H:i'),
                 'graduation_ids' => array_values(array_unique(array_map($graduation, courseList($activity, 'graduation_ids', 100)))),
@@ -144,12 +171,8 @@ function validatePublication(array $course, array $prices, array $periods, bool 
     if ($first && $course['deadline'] <= $now->format('Y-m-d\TH:i')) {
         throw new InvalidArgumentException('O prazo de inscrição deve estar no futuro para publicar.');
     }
-    if (!$course['contact_name'] || (!$course['contact_email'] && !$course['contact_phone'])
-        || ($course['contact_email'] && !filter_var($course['contact_email'], FILTER_VALIDATE_EMAIL))) {
-        throw new InvalidArgumentException('Informe o responsável e um contato válido.');
-    }
     if (!$prices || in_array(null, $prices, true) || !$periods) {
-        throw new InvalidArgumentException('Preencha os preços das graduações elegíveis e cadastre a programação.');
+        throw new InvalidArgumentException('Preencha os preços dos grupos com graduações elegíveis e cadastre a programação.');
     }
 
     $schedule = [];
@@ -263,9 +286,9 @@ function saveCourse(PDO $db, ?int $id, array $input, ?string $pdf): array
                     courseChange($db, 'INSERT INTO course_locations (course_id, name) VALUES (?, ?)', [$id, $location]);
                     $locations[$location] = $db->lastInsertId();
                 }
-                courseChange($db, 'INSERT INTO course_activities (period_id, location_id, title, instructor, starts_at, ends_at)
-                    VALUES (?, ?, ?, ?, ?, ?)', [$periodId, $locations[$location] ?? null, $activity['title'],
-                    $activity['instructor'], $activity['starts_at'], $activity['ends_at']]);
+                courseChange($db, 'INSERT INTO course_activities (period_id, location_id, title, instructor, starts_at, ends_at, maps_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)', [$periodId, $locations[$location] ?? null, $activity['title'],
+                    $activity['instructor'], $activity['starts_at'], $activity['ends_at'], $activity['maps_url']]);
                 $activityId = $db->lastInsertId();
                 foreach ($activity['graduation_ids'] as $grade) {
                     courseChange($db, 'INSERT INTO course_activity_graduations VALUES (?, ?)', [$activityId, $grade]);
@@ -293,13 +316,26 @@ function courseDetail(PDO $db, int|string $identifier, bool $public = false): ?a
     if (!$course) {
         return null;
     }
+    unset($course['contact_name'], $course['contact_email'], $course['contact_phone']);
     $id = $course['id'];
     $course['deadline'] = $course['deadline'] ? str_replace(' ', 'T', substr($course['deadline'], 0, 16)) : null;
     $course['prices'] = courseRows($db, 'SELECT p.graduation_id, p.amount_cents, g.name FROM course_prices p
         JOIN graduations g ON g.id = p.graduation_id WHERE p.course_id = ? ORDER BY g.sort_order', [$id]);
+    if ($course['price_groups'] !== null) {
+        $course['price_groups'] = json_decode($course['price_groups'], true, flags: JSON_THROW_ON_ERROR);
+    } else {
+        $groups = [];
+        foreach ($course['prices'] as $price) {
+            $amount = $price['amount_cents'];
+            $key = $amount ?? 'pending';
+            $groups[$key] ??= ['name' => '', 'amount_cents' => $amount, 'graduation_ids' => []];
+            $groups[$key]['graduation_ids'][] = $price['graduation_id'];
+        }
+        $course['price_groups'] = array_values($groups);
+    }
     $course['periods'] = courseRows($db, 'SELECT id, label, event_date, required FROM course_periods
         WHERE course_id = ? ORDER BY event_date, id', [$id]);
-    $activities = courseRows($db, 'SELECT a.id, a.period_id, a.title, a.instructor, l.name AS location,
+    $activities = courseRows($db, 'SELECT a.id, a.period_id, a.title, a.instructor, l.name AS location, a.maps_url,
         LEFT(a.starts_at, 5) AS starts_at, LEFT(a.ends_at, 5) AS ends_at
         FROM course_activities a JOIN course_periods p ON p.id = a.period_id
         LEFT JOIN course_locations l ON l.id = a.location_id WHERE p.course_id = ? ORDER BY a.starts_at, a.id', [$id]);

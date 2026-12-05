@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Courses, PublicCourse } from './course-ui';
+import { Athletes } from './athlete-ui';
 import {
   Alert, AppBar, Box, Button, CircularProgress, Container, CssBaseline, Dialog,
   DialogContent, DialogTitle, Drawer, List, ListItemButton, MenuItem, Paper, Stack,
@@ -23,6 +24,7 @@ const roles = {
 const labels = {
   configuration: 'Configuração',
   courses: 'Cursos',
+  athletes: 'Atletas',
   finance: 'Financeiro',
   attendance: 'Presença',
 };
@@ -120,7 +122,7 @@ function Dashboard({ session }) {
       <Container component="main" maxWidth="md" sx={{ py: 4 }}>
         <Stack spacing={2}>
           {error && <Alert severity="error">{error}</Alert>}
-          {area === 'courses' ? <Courses csrf={csrf} /> : <>
+          {area === 'courses' ? <Courses csrf={csrf} /> : area === 'athletes' ? <Athletes csrf={csrf} /> : <>
           <Typography component="h1" variant="h4">Administração</Typography>
           <Paper sx={{ p: 3 }}>
             <Typography variant="h6">{roles[admin.role]}</Typography>
@@ -137,7 +139,7 @@ function Dashboard({ session }) {
         </Stack>
       </Container>
     </Box>
-    <Dialog open={Boolean(area) && area !== 'courses'} onClose={() => setArea('')} aria-labelledby="area-title">
+    <Dialog open={Boolean(area) && !['courses', 'athletes'].includes(area)} onClose={() => setArea('')} aria-labelledby="area-title">
       <DialogTitle id="area-title">{labels[area]}</DialogTitle>
       <DialogContent>Seu perfil tem acesso a esta área. O módulo ainda está em desenvolvimento.</DialogContent>
       <Button onClick={() => setArea('')} sx={{ alignSelf: 'end', m: 2 }}>Fechar</Button>

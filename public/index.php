@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/auth.php';
 require __DIR__ . '/../src/courses.php';
+require __DIR__ . '/../src/athletes.php';
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $method = $_SERVER['REQUEST_METHOD'];
@@ -46,10 +47,10 @@ if ($path === '/' || $path === '/admin') {
 }
 
 try {
-    if ($method === 'GET' && (in_array($path, ['/admin', '/admin/login'], true)
-        || preg_match('~^/cursos/[a-z0-9-]+$~D', $path))) {
-        if (str_starts_with($path, '/cursos/') && !courseRows(
-            database(), "SELECT id FROM courses WHERE slug = ? AND status IN ('published', 'closed')", [substr($path, 8)]
+    $coursePage = preg_match('~^/cursos/([a-z0-9-]+)(?:/detalhes|/inscricao(?:/comprovante)?)?$~D', $path, $coursePagePath);
+    if ($method === 'GET' && (in_array($path, ['/admin', '/admin/login'], true) || $coursePage)) {
+        if ($coursePage && !courseRows(
+            database(), "SELECT id FROM courses WHERE slug = ? AND status IN ('published', 'closed')", [$coursePagePath[1]]
         )) {
             http_response_code(404);
         }
@@ -66,10 +67,60 @@ try {
             sendProgram($db, $publicCourse[1], true);
         }
         $course = courseDetail($db, $publicCourse[1], true);
-        respond($course ? ['course' => $course] : ['error' => 'Curso não encontrado.'], $course ? 200 : 404);
+        $accepting = $course && enrollmentOpen($course);
+        respond($course ? ['course' => $course, 'accepting' => $accepting, 'csrf' => $_SESSION['csrf']]
+            : ['error' => 'Curso não encontrado.'], $course ? 200 : 404);
     }
+    if ($method === 'GET' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/receipt$~D', $path, $receiptPath)) {
+        $access = $_SESSION['enrollment_receipt'] ?? [];
+        $receipt = ($access['slug'] ?? null) === $receiptPath[1] && $access['expires'] > time()
+            ? enrollmentReceipt(database(), $receiptPath[1], $access['id']) : null;
+        respond($receipt ? ['receipt' => $receipt] : ['error' => 'Comprovante indisponível nesta sessão.'], $receipt ? 200 : 404);
+    }
+
     if ($method === 'POST' && !hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) {
         respond(['error' => 'Sessão expirada. Atualize a página.'], 403);
+    }
+
+    if ($method === 'POST' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/(lookup|confirm)$~D', $path, $enroll)) {
+        [, $slug, $action] = $enroll;
+        $db = database();
+        $input = json_decode(file_get_contents('php://input', false, null, 0, 2048), true);
+        if (!is_array($input)) {
+            throw new InvalidArgumentException('Dados da inscrição inválidos.');
+        }
+        if ($action === 'lookup') {
+            if (!loginAllowed($db, 'enrollment:' . $_SERVER['REMOTE_ADDR'], 25)) {
+                respond(['error' => 'Muitas consultas. Aguarde 15 minutos.'], 429);
+            }
+            $course = enrollmentCourse($db, $slug);
+            $identifier = courseText($input, 'identifier', 40);
+            $digits = preg_replace('/[. -]/', '', $identifier);
+            $kind = $input['kind'] ?? match (true) {
+                preg_match('/^[0-9]{5}$/D', $identifier) === 1 => 'registration',
+                preg_match('/^[0-9]{11}$/D', $digits) === 1 => 'cpf',
+                default => throw new InvalidArgumentException('Informe um Registro FPRJ de 5 dígitos ou um CPF de 11 dígitos.'),
+            };
+            if (!is_string($kind)) {
+                throw new InvalidArgumentException('Dados da inscrição inválidos.');
+            }
+            $options = enrollmentOptions($db, $course, $kind, $identifier);
+            $token = bin2hex(random_bytes(32));
+            $_SESSION['enrollment'] = [
+                'slug' => $slug, 'registration' => $options['athlete']['registration'],
+                'version' => enrollmentVersion($options), 'expires' => time() + 900, 'token' => $token,
+            ];
+            unset($options['athlete']['registration']);
+            respond($options + ['token' => $token]);
+        }
+        $pending = $_SESSION['enrollment'] ?? [];
+        if (($pending['slug'] ?? null) !== $slug || $pending['expires'] <= time()
+            || !hash_equals($pending['token'] ?? '', courseText($input, 'token', 64))) {
+            respond(['error' => 'A consulta expirou. Busque o cadastro novamente.'], 409);
+        }
+        $id = confirmEnrollment($db, $slug, $pending['registration'], $pending['version']);
+        $_SESSION['enrollment_receipt'] = ['slug' => $slug, 'id' => $id, 'expires' => time() + 3600];
+        respond(['id' => $id]);
     }
 
     if ($method === 'POST' && $path === '/api/admin/logout') {
@@ -108,9 +159,10 @@ try {
     }
 
     $statusRoute = $method === 'GET' && $path === '/api/admin/session';
-    $areaRoute = $method === 'GET' && preg_match('~^/api/admin/areas/(configuration|courses|finance|attendance)$~D', $path, $matches);
+    $areaRoute = $method === 'GET' && preg_match('~^/api/admin/areas/(configuration|courses|athletes|finance|attendance)$~D', $path, $matches);
     $courseRoute = preg_match('~^/api/admin/courses(?:/([1-9][0-9]{0,17})(/program)?)?$~D', $path, $coursePath);
-    if (!$statusRoute && !$areaRoute && !$courseRoute) {
+    $athleteRoute = preg_match('~^/api/admin/athletes(?:/(template|preview|import))?$~D', $path, $athletePath);
+    if (!$statusRoute && !$areaRoute && !$courseRoute && !$athleteRoute) {
         respond(['error' => 'Página não encontrada.'], 404);
     }
 
@@ -129,7 +181,7 @@ try {
             $regions = $lookup->fetchAll(PDO::FETCH_ASSOC);
         }
         if ($admin) {
-            foreach (['configuration', 'courses', 'finance', 'attendance'] as $area) {
+            foreach (['configuration', 'courses', 'athletes', 'finance', 'attendance'] as $area) {
                 if (permitted($db, $admin, $area, isset($regions[0]) ? (int) $regions[0]['id'] : null)) {
                     $areas[] = $area;
                 }
@@ -142,6 +194,53 @@ try {
     }
     if (!$admin) {
         respond(['error' => 'Entre para continuar.'], 401);
+    }
+    if ($athleteRoute) {
+        if (!permitted($db, $admin, 'athletes')) {
+            respond(['error' => 'Seu perfil não pode acessar o cadastro de atletas.'], 403);
+        }
+        $action = $athletePath[1] ?? '';
+        if ($action === '' && array_key_exists('registration', $_GET)) {
+            $registration = courseText($_GET, 'registration', 32);
+            if ($method === 'GET') {
+                $athlete = athleteDetail($db, $registration);
+                respond($athlete ? ['athlete' => $athlete] : ['error' => 'Atleta não encontrado.'], $athlete ? 200 : 404);
+            }
+            if ($method === 'POST') {
+                $input = json_decode(file_get_contents('php://input', false, null, 0, 8192), true);
+                if (!is_array($input)) {
+                    throw new InvalidArgumentException('Dados do atleta inválidos.');
+                }
+                respond(['athlete' => updateAthlete($db, $registration, $input)]);
+            }
+        }
+        if ($method === 'GET' && $action === '') {
+            respond(athleteList($db, $_GET));
+        }
+        if ($method === 'GET' && $action === 'template') {
+            header('Content-Type: text/csv; charset=UTF-8');
+            header('Content-Disposition: attachment; filename="modelo-atletas-fprj.csv"');
+            echo "\xEF\xBB\xBF", implode(';', ATHLETE_CSV_COLUMNS), "\r\n";
+            exit;
+        }
+        if ($method !== 'POST' || !in_array($action, ['preview', 'import'], true)) {
+            respond(['error' => 'Método inválido.'], 405);
+        }
+        $file = $_FILES['athletes'] ?? null;
+        $rows = athleteCsv($file);
+        $hash = hash_file('sha256', $file['tmp_name']);
+        if ($action === 'preview') {
+            $plan = athleteImportPlan($db, $rows);
+            $_SESSION['athlete_import'] = $plan['error_count'] === 0 ? $hash : null;
+        } else {
+            if (!hash_equals($_SESSION['athlete_import'] ?? '', $hash)) {
+                respond(['error' => 'Gere uma prévia deste arquivo antes de importar.'], 409);
+            }
+            $plan = applyAthleteImport($db, $rows);
+            unset($_SESSION['athlete_import']);
+        }
+        unset($plan['records']);
+        respond($plan);
     }
     if ($courseRoute) {
         if (!permitted($db, $admin, 'courses')) {
@@ -160,7 +259,7 @@ try {
                 'courses' => courseRows($db, 'SELECT c.id, c.name, c.status, c.slug, c.starts_on, r.name AS region
                     FROM courses c LEFT JOIN regions r ON r.id = c.region_id ORDER BY c.updated_at DESC, c.id DESC'),
                 'regions' => courseRows($db, 'SELECT id, name FROM regions ORDER BY name'),
-                'graduations' => courseRows($db, 'SELECT id, name FROM graduations ORDER BY sort_order'),
+                'graduations' => courseRows($db, 'SELECT id, name FROM graduations WHERE active = TRUE ORDER BY sort_order'),
             ]);
         }
         if ($method === 'POST' && !isset($coursePath[2])) {

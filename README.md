@@ -31,10 +31,18 @@ docker compose exec app php bin/admin.php migrate
 
 A migração inclui o catálogo estadual de graduações e a Região Norte. Para cadastrar outra região, use `docker compose exec app php bin/admin.php add-region "Nome da região"`.
 
-Abra **Cursos** no painel, crie um rascunho e preencha os dados, preços por graduação e programação. Em **Revisão**, confira a prévia, anexe opcionalmente um PDF de até 5 MB e publique. Um curso encerrado mantém o link público. Inscrições e pagamentos serão implementados em etapa posterior. Datas e horários do curso são informados no fuso America/Sao_Paulo.
+Abra **Cursos** no painel, crie um rascunho e preencha os dados e a programação. Em **Preços**, selecione as graduações e informe o valor de cada grupo. Use **Adicionar grupo** para criar outra coluna. Em **Dados gerais**, você pode anexar um programa em PDF de até 5 MB. Em **Revisão**, confira a prévia e publique. Um curso encerrado mantém o link público. A publicação abre as inscrições até o prazo informado. Datas e horários do curso são informados no fuso America/Sao_Paulo.
+
+## Cadastro federativo e inscrições
+
+Entre como administrador geral e abra **Atletas** para consultar a lista por regional e graduação. Em **Importar cadastro**, baixe o modelo CSV e preencha uma linha por atleta. Salve em UTF-8 e mantenha CPF e número de registro como texto para preservar zeros iniciais. O Registro FPRJ deve ter exatamente cinco dígitos numéricos. O importador aceita ponto e vírgula ou vírgula como separador. Use os nomes de regional e graduação exatamente como aparecem no painel.
+
+Use **Conferir arquivo** para ver a prévia. Quando não houver inconsistências, confirme a importação. Registros existentes com o mesmo CPF e número de registro recebem os dados atualizados. CPF e registro já vinculados a cadastros diferentes precisam ser corrigidos na origem.
+
+Na página pública, **Ver detalhes** abre uma janela com a programação e os preços. Com o prazo aberto, **Inscrever-se** leva a uma página separada. Um único campo aceita Registro FPRJ de cinco dígitos ou CPF de onze dígitos. A inscrição usa a regional e a graduação cadastradas para aplicar a elegibilidade, o preço e a programação. A confirmação abre o comprovante com o protocolo, disponível na mesma sessão por uma hora. O sistema impede duplicidade por atleta e curso. Reserva de vagas, Pix e análise de comprovantes ficam para a próxima etapa.
 
 ## Ponto de retomada
 
 - **Etapa 1 concluída.** Login e saída de administradores, autorização por perfil e região e interface Material UI.
 - **Etapa 2 concluída.** Rascunho, preços por graduação, programação, prévia, PDF, publicação e encerramento de cursos. O fluxo foi homologado pela API e no Chrome.
-- **Próxima etapa.** Planejar o cadastro federativo e o fluxo de inscrições antes de implementar. A confirmação de inscrições, a reserva de vagas, o Pix e a análise de comprovantes estão pendentes.
+- **Cadastro federativo e inscrição.** Importação administrativa do CSV, consulta pública e confirmação com protocolo. Reserva de vagas, Pix e análise de comprovantes estão pendentes.
