@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../src/auth.php';
+require __DIR__ . '/../src/courses.php';
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $method = $_SERVER['REQUEST_METHOD'];
@@ -44,15 +45,29 @@ if ($path === '/' || $path === '/admin') {
     }
 }
 
-if ($method === 'GET' && in_array($path, ['/admin', '/admin/login'], true)) {
-    echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
-        . '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        . '<title>Administração · Cursos FPRJ</title></head>'
-        . '<body><div id="app"></div><script defer src="/assets/app.js"></script></body></html>';
-    exit;
-}
-
 try {
+    if ($method === 'GET' && (in_array($path, ['/admin', '/admin/login'], true)
+        || preg_match('~^/cursos/[a-z0-9-]+$~D', $path))) {
+        if (str_starts_with($path, '/cursos/') && !courseRows(
+            database(), "SELECT id FROM courses WHERE slug = ? AND status IN ('published', 'closed')", [substr($path, 8)]
+        )) {
+            http_response_code(404);
+        }
+        echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+            . '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            . '<title>Cursos FPRJ</title></head>'
+            . '<body><div id="app"></div><script defer src="/assets/app.js"></script></body></html>';
+        exit;
+    }
+
+    if ($method === 'GET' && preg_match('~^/api/courses/([a-z0-9-]+)(/program)?$~D', $path, $publicCourse)) {
+        $db = database();
+        if (isset($publicCourse[2])) {
+            sendProgram($db, $publicCourse[1], true);
+        }
+        $course = courseDetail($db, $publicCourse[1], true);
+        respond($course ? ['course' => $course] : ['error' => 'Curso não encontrado.'], $course ? 200 : 404);
+    }
     if ($method === 'POST' && !hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) {
         respond(['error' => 'Sessão expirada. Atualize a página.'], 403);
     }
@@ -94,7 +109,8 @@ try {
 
     $statusRoute = $method === 'GET' && $path === '/api/admin/session';
     $areaRoute = $method === 'GET' && preg_match('~^/api/admin/areas/(configuration|courses|finance|attendance)$~D', $path, $matches);
-    if (!$statusRoute && !$areaRoute) {
+    $courseRoute = preg_match('~^/api/admin/courses(?:/([1-9][0-9]{0,17})(/program)?)?$~D', $path, $coursePath);
+    if (!$statusRoute && !$areaRoute && !$courseRoute) {
         respond(['error' => 'Página não encontrada.'], 404);
     }
 
@@ -127,11 +143,44 @@ try {
     if (!$admin) {
         respond(['error' => 'Entre para continuar.'], 401);
     }
+    if ($courseRoute) {
+        if (!permitted($db, $admin, 'courses')) {
+            respond(['error' => 'Seu perfil não pode gerenciar cursos.'], 403);
+        }
+        $id = isset($coursePath[1]) ? (int) $coursePath[1] : null;
+        if ($method === 'GET' && isset($coursePath[2])) {
+            sendProgram($db, (string) $id, false);
+        }
+        if ($method === 'GET' && $id !== null) {
+            $course = courseDetail($db, $id);
+            respond($course ? ['course' => $course] : ['error' => 'Curso não encontrado.'], $course ? 200 : 404);
+        }
+        if ($method === 'GET') {
+            respond([
+                'courses' => courseRows($db, 'SELECT c.id, c.name, c.status, c.slug, c.starts_on, r.name AS region
+                    FROM courses c LEFT JOIN regions r ON r.id = c.region_id ORDER BY c.updated_at DESC, c.id DESC'),
+                'regions' => courseRows($db, 'SELECT id, name FROM regions ORDER BY name'),
+                'graduations' => courseRows($db, 'SELECT id, name FROM graduations ORDER BY sort_order'),
+            ]);
+        }
+        if ($method === 'POST' && !isset($coursePath[2])) {
+            $input = json_decode($_POST['course'] ?? '', true);
+            if (!is_array($input)) {
+                respond(['error' => 'Dados do curso inválidos ou acima do limite de envio.'], 422);
+            }
+            respond(['course' => saveCourse($db, $id, $input, uploadedProgram($_FILES['program'] ?? null))], $id ? 200 : 201);
+        }
+        respond(['error' => 'Método inválido.'], 405);
+    }
     $region = filter_input(INPUT_GET, 'region', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if (!permitted($db, $admin, $matches[1], $region ?: null)) {
         respond(['error' => 'Acesso negado para este perfil ou região.'], 403);
     }
     respond(['area' => $matches[1]]);
+} catch (CourseConflict $error) {
+    respond(['error' => $error->getMessage()], 409);
+} catch (InvalidArgumentException $error) {
+    respond(['error' => $error->getMessage()], 422);
 } catch (Throwable $error) {
     error_log((string) $error);
     respond(['error' => 'Serviço temporariamente indisponível.'], 500);

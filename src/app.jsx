@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Courses, PublicCourse } from './course-ui';
 import {
   Alert, AppBar, Box, Button, CircularProgress, Container, CssBaseline, Dialog,
   DialogContent, DialogTitle, Drawer, List, ListItemButton, MenuItem, Paper, Stack,
@@ -119,6 +120,7 @@ function Dashboard({ session }) {
       <Container component="main" maxWidth="md" sx={{ py: 4 }}>
         <Stack spacing={2}>
           {error && <Alert severity="error">{error}</Alert>}
+          {area === 'courses' ? <Courses csrf={csrf} /> : <>
           <Typography component="h1" variant="h4">Administração</Typography>
           <Paper sx={{ p: 3 }}>
             <Typography variant="h6">{roles[admin.role]}</Typography>
@@ -131,10 +133,11 @@ function Dashboard({ session }) {
             </TextField>}
             {areas.length === 0 && <Alert severity="info" sx={{ mt: 2 }}>Sua conta ainda não tem uma região atribuída.</Alert>}
           </Paper>
+          </>}
         </Stack>
       </Container>
     </Box>
-    <Dialog open={Boolean(area)} onClose={() => setArea('')} aria-labelledby="area-title">
+    <Dialog open={Boolean(area) && area !== 'courses'} onClose={() => setArea('')} aria-labelledby="area-title">
       <DialogTitle id="area-title">{labels[area]}</DialogTitle>
       <DialogContent>Seu perfil tem acesso a esta área. O módulo ainda está em desenvolvimento.</DialogContent>
       <Button onClick={() => setArea('')} sx={{ alignSelf: 'end', m: 2 }}>Fechar</Button>
@@ -159,4 +162,4 @@ function App() {
   return login ? <Login csrf={session.csrf} /> : <Dashboard session={session} />;
 }
 
-createRoot(document.getElementById('app')).render(<ThemeProvider theme={theme}><CssBaseline /><App /></ThemeProvider>);
+createRoot(document.getElementById('app')).render(<ThemeProvider theme={theme}><CssBaseline />{location.pathname.startsWith('/cursos/') ? <PublicCourse /> : <App />}</ThemeProvider>);

@@ -1,6 +1,6 @@
 # Cursos FPRJ
 
-Aplicação independente para Cursos FPRJ. A etapa inicial entrega acesso administrativo e autorização por perfil e região.
+Aplicação independente para Cursos FPRJ. Inclui acesso administrativo por perfil e região e cadastro de cursos com publicação pública.
 
 ## Ambiente local
 
@@ -18,4 +18,17 @@ O banco usa um volume persistente. O valor padrão de `DB_PASSWORD` é para dese
 
 ## Permissões
 
-Administrador geral acessa todas as regiões e a configuração. Gestor estadual acessa cursos, financeiro e presença em todas as regiões. Financeiro e operador de presença acessam a respectiva área nas regiões vinculadas à conta. A API aplica a autorização em cada área. A primeira conta é criada como administrador geral. O cadastro de operadores e os módulos operacionais serão entregues em etapas posteriores.
+Administrador geral acessa todas as regiões e a configuração. Gestor estadual acessa cursos, financeiro e presença em todas as regiões. Financeiro e operador de presença acessam a respectiva área nas regiões vinculadas à conta. A API aplica a autorização em cada área. A primeira conta é criada como administrador geral. Administrador geral e gestor estadual podem cadastrar e publicar cursos. O cadastro de operadores será entregue em etapa posterior.
+
+## Cadastro de cursos
+
+Em uma instalação existente, reconstrua o contêiner e execute a migração:
+
+```sh
+docker compose up --build -d
+docker compose exec app php bin/admin.php migrate
+```
+
+A migração inclui o catálogo estadual de graduações e a Região Norte. Para cadastrar outra região, use `docker compose exec app php bin/admin.php add-region "Nome da região"`.
+
+Abra **Cursos** no painel, crie um rascunho e preencha os dados, preços por graduação e programação. Em **Revisão**, confira a prévia, anexe opcionalmente um PDF de até 5 MB e publique. Um curso encerrado mantém o link público. Inscrições e pagamentos serão implementados em etapa posterior. Datas e horários do curso são informados no fuso America/Sao_Paulo.

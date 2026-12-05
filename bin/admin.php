@@ -7,12 +7,34 @@ require __DIR__ . '/../src/auth.php';
 try {
     $db = database();
     if (($argv[1] ?? '') === 'migrate') {
-        $db->exec(file_get_contents(__DIR__ . '/../migrations/001.sql'));
-        echo "Migração 001 aplicada.\n";
+        $db->exec('CREATE TABLE IF NOT EXISTS schema_migrations (
+            name VARCHAR(100) PRIMARY KEY
+        ) ENGINE=InnoDB');
+        $lookup = $db->prepare('SELECT 1 FROM schema_migrations WHERE name = ?');
+        $record = $db->prepare('INSERT INTO schema_migrations (name) VALUES (?)');
+        foreach (glob(__DIR__ . '/../migrations/*.sql') as $file) {
+            $name = basename($file);
+            $lookup->execute([$name]);
+            if (!$lookup->fetchColumn()) {
+                $db->exec(file_get_contents($file));
+                $record->execute([$name]);
+                echo "Migração $name aplicada.\n";
+            }
+        }
+        exit;
+    }
+    if (($argv[1] ?? '') === 'add-region') {
+        $name = trim($argv[2] ?? '');
+        if ($name === '' || strlen($name) > 120) {
+            throw new RuntimeException('Informe o nome da região entre aspas.');
+        }
+        $query = $db->prepare('INSERT INTO regions (name) VALUES (?)');
+        $query->execute([$name]);
+        echo "Região cadastrada.\n";
         exit;
     }
     if (($argv[1] ?? '') !== 'create-first') {
-        throw new RuntimeException('Use migrate ou create-first.');
+        throw new RuntimeException('Use migrate, create-first ou add-region.');
     }
 
     fwrite(STDERR, 'E-mail: ');
