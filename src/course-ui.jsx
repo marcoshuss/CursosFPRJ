@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { StatusBadge } from './status-ui';
 import {
   Alert, Box, Button, Checkbox, Chip, CircularProgress, Container, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel,
-  MenuItem, Paper, Stack, Tab, Tabs, TextField, Typography,
+  FormControl, FormLabel, MenuItem, Paper, Radio, RadioGroup, Stack, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 
 const statusNames = { draft: 'Rascunho', published: 'Publicado', closed: 'Encerrado' };
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const allGraduationNames = ['Branca', 'Cinza', 'Azul', 'Amarela', 'Laranja', 'Verde', 'Roxa', 'Marrom', '1º Dan', '2º Dan', '3º Dan', '4º Dan', '5º Dan'];
 const date = (value) => value ? value.slice(0, 10).split('-').reverse().join('/') : '';
 const newPriceGroup = () => ({ name: '', amount_cents: '', graduation_ids: [] });
 const newCourse = {
@@ -46,13 +49,17 @@ function CourseSummary({ course, programUrl, grades = course.prices, showHeader 
     {course.requirements && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{course.requirements}</Typography>}
     {programUrl && <Button component="a" href={programUrl} variant="outlined" sx={{ alignSelf: 'start' }}>Baixar programa em PDF</Button>}
     <Typography component="h2" variant="h6">Preços por grupo</Typography>
-    {course.price_groups.map((group, index) => group.graduation_ids.length > 0 && <Box key={index}>
-      <Typography fontWeight={700}>{groupName(group, index)} · {group.amount_cents === null || group.amount_cents === ''
-        ? 'A definir' : Number(group.amount_cents) === 0 ? 'Gratuito' : currency.format(group.amount_cents / 100)}</Typography>
-      <Typography variant="body2">{grades.filter((grade) =>
-        group.graduation_ids.map(String).includes(String(grade.graduation_id ?? grade.id))
-      ).map((grade) => grade.name).join(', ')}</Typography>
-    </Box>)}
+    {course.price_groups.map((group, index) => {
+      if (group.graduation_ids.length === 0) return null;
+      const groupGrades = grades.filter((grade) =>
+        group.graduation_ids.map(String).includes(String(grade.graduation_id ?? grade.id)));
+      const includesAllGraduations = allGraduationNames.every((name) => groupGrades.some((grade) => grade.name === name));
+      return <Box key={index}>
+        <Typography fontWeight={700}>{groupName(group, index)} · {group.amount_cents === null || group.amount_cents === ''
+          ? 'A definir' : Number(group.amount_cents) === 0 ? 'Gratuito' : currency.format(group.amount_cents / 100)}</Typography>
+        <Typography variant="body2">{includesAllGraduations ? '(Todas as graduações)' : groupGrades.map((grade) => grade.name).join(', ')}</Typography>
+      </Box>;
+    })}
     <CourseSchedule periods={course.periods} />
   </Stack>;
 }
@@ -82,13 +89,15 @@ export function PublicCourse() {
   const [detailsOpen, setDetailsOpen] = useState(section === 'detalhes');
   const coursePath = '/cursos/' + slug;
   const apiPath = '/api/courses/' + slug + (receiptPage ? '/enrollment/receipt' : '');
+  const paymentAccessToken = receiptPage ? location.hash.slice(1) : '';
   useEffect(() => {
-    request(apiPath).then((result) => {
+    const options = paymentAccessToken ? { headers: { 'X-Payment-Access-Token': paymentAccessToken } } : undefined;
+    request(apiPath, options).then((result) => {
       setData(result);
       document.title = (receiptPage ? 'Comprovante · ' + result.receipt.course_name
         : (enrollmentPage ? 'Inscrição · ' : '') + result.course.name) + ' · Cursos FPRJ';
     }).catch((failure) => setError(failure.message));
-  }, [apiPath, enrollmentPage, receiptPage]);
+  }, [apiPath, enrollmentPage, receiptPage, paymentAccessToken]);
 
   const course = data?.course;
   const receipt = data?.receipt;
@@ -98,17 +107,11 @@ export function PublicCourse() {
     {error && <Alert severity="error">{error}</Alert>}
     {!error && !data && <CircularProgress aria-label="Carregando página" />}
     {data && <Paper sx={{ p: { xs: 3, md: 5 } }}>
-      {receiptPage ? <Stack spacing={2}>
-        <Typography component="h1" variant="h4">Comprovante de inscrição</Typography>
-        <Alert severity="success">Inscrição registrada. Protocolo {receipt.id}.</Alert>
-        <Typography fontWeight={700}>{receipt.course_name}</Typography>
-        <Typography>{receipt.athlete_name} · {receipt.academy} · {receipt.graduation}</Typography>
-        <Typography>{Number(receipt.amount_cents) === 0 ? 'Gratuito' : currency.format(receipt.amount_cents / 100)}</Typography>
-      </Stack> : enrollmentPage ? <Stack spacing={2}>
+      {receiptPage ? <EnrollmentReceipt receipt={receipt} slug={slug} csrf={data.csrf}
+        accessToken={paymentAccessToken || data.access_token || ''} /> : enrollmentPage ? <Stack spacing={2}>
         <Typography component="h1" variant="h4">Inscrição</Typography>
         <Typography>{course.name}</Typography>
-        {data.accepting ? <EnrollmentForm slug={slug} csrf={data.csrf} /> :
-          <Alert severity="info">Inscrições indisponíveis.</Alert>}
+        <EnrollmentForm slug={slug} csrf={data.csrf} accepting={data.accepting} />
       </Stack> : <Stack spacing={2}>
         <Typography component="h1" variant="h4">{course.name}</Typography>
         <CourseDates course={course} />
@@ -136,9 +139,279 @@ export function PublicCourse() {
   </Container>;
 }
 
-function EnrollmentForm({ slug, csrf }) {
+function EnrollmentReceipt({ receipt, slug, csrf, accessToken }) {
+  const [panel, setPanel] = useState('');
+  const [participationStatus, setParticipationStatus] = useState(receipt.participation_status || 'active');
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [pixCodeCopied, setPixCodeCopied] = useState(false);
+  const [pixQr, setPixQr] = useState('');
+  const [pixQrFailed, setPixQrFailed] = useState(false);
+  const payment = receipt.payment;
+  const bank = payment?.bank_snapshot;
+  const paymentStatus = payment?.payment_status || 'awaiting_payment';
+  const cancelled = participationStatus === 'cancelled' || paymentStatus === 'cancelled';
+  const canCancel = Boolean(payment && !cancelled && paymentStatus !== 'confirmed' && accessToken);
+
+  async function cancelParticipation() {
+    setCancelBusy(true);
+    setCancelError('');
+    try {
+      const response = await fetch('/api/courses/' + slug + '/enrollment/cancel', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'X-Payment-Access-Token': accessToken },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível cancelar a participação.');
+      setParticipationStatus(result.participation_status);
+      setPanel('');
+      setCancelOpen(false);
+    } catch (failure) {
+      setCancelError(failure.message);
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    if (panel !== 'payment' || !bank?.pix_copy_paste) {
+      setPixQr('');
+      setPixQrFailed(false);
+      return () => { active = false; };
+    }
+    setPixQr('');
+    setPixQrFailed(false);
+    QRCode.toDataURL(bank.pix_copy_paste, { errorCorrectionLevel: 'M', margin: 2, width: 280 })
+      .then((url) => { if (active) setPixQr(url); })
+      .catch(() => { if (active) setPixQrFailed(true); });
+    return () => { active = false; };
+  }, [bank?.pix_copy_paste, panel]);
+
+  const copyValue = async (value, setter) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setter(true);
+    } catch {
+      setter(false);
+    }
+  };
+  const accountType = { checking: 'Conta corrente', savings: 'Conta poupança', payment: 'Conta de pagamento' };
+
+  return <Stack spacing={2}>
+    <Typography component="h1" variant="h4">Comprovante da inscrição</Typography>
+    <Alert severity="success">Inscrição registrada. Protocolo {receipt.id}.</Alert>
+    <Typography fontWeight={700}>{receipt.course_name}</Typography>
+    <Typography>{receipt.athlete_name} · {receipt.academy} · {receipt.graduation}</Typography>
+    <Typography variant="h6">Valor: {Number(receipt.amount_cents) === 0 ? 'Gratuito' : currency.format(receipt.amount_cents / 100)}</Typography>
+    {cancelled && <Alert severity="warning">Sua participação foi cancelada.</Alert>}
+    {Number(receipt.amount_cents) === 0 ? <Alert severity="info">Esta inscrição não exige pagamento.</Alert> : payment ? <>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+        <Button variant="contained" size="large" disabled={cancelled} onClick={() => setPanel(panel === 'proof' ? '' : 'proof')}>
+          Enviar comprovante
+        </Button>
+        <Button variant="outlined" size="large" disabled={cancelled} onClick={() => setPanel(panel === 'payment' ? '' : 'payment')}>
+          Seguir para pagamento
+        </Button>
+        <Button variant="text" color="error" size="large" disabled={!canCancel} onClick={() => { setCancelError(''); setCancelOpen(true); }}>
+          Cancelar participação
+        </Button>
+      </Stack>
+      <StatusBadge status={paymentStatus} label={paymentStatus === 'under_review' ? 'Em análise' : ({
+        awaiting_payment: 'Aguardando pagamento', confirmed: 'Confirmado', rejected: 'Recusado',
+        exempt: 'Isento', cancelled: 'Cancelado',
+      })[paymentStatus] || paymentStatus} />
+      {paymentStatus === 'rejected' && <Alert severity="error">O comprovante foi recusado. Abra o envio para consultar o motivo e enviar outro.</Alert>}
+      {panel === 'payment' && <Stack spacing={2}>
+      <Alert severity="info">Cobrança {payment.charge_reference} · Forma escolhida: {payment.method === 'pix' ? 'PIX' : 'Transferência bancária'}</Alert>
+      <Typography color="text.secondary">Confira os dados e pague exatamente o valor informado.</Typography>
+      {bank?.pix_key && <Paper variant="outlined" sx={{ p: 2 }}>
+        <Stack spacing={1.5}>
+          <Typography component="h2" variant="h6">PIX</Typography>
+          <Typography>Beneficiário: {bank.beneficiary_name}</Typography>
+          <Typography>CPF/CNPJ: {bank.beneficiary_document}</Typography>
+          {bank.pix_city && <Typography>Cidade: {bank.pix_city}</Typography>}
+          <Typography sx={{ overflowWrap: 'anywhere' }}>Chave PIX ({bank.pix_key_type}): {bank.pix_key}</Typography>
+          <Button variant="outlined" onClick={() => copyValue(bank.pix_key, setCopied)} sx={{ alignSelf: 'start' }}>
+            {copied ? 'Chave copiada' : 'Copiar chave PIX'}
+          </Button>
+          {bank.pix_copy_paste && <>
+            <Typography variant="body2">Este PIX já contém o valor desta inscrição e não deve ser reutilizado em outra cobrança.</Typography>
+            {pixQr ? <Box component="img" src={pixQr} alt="QR Code PIX com o valor desta cobrança"
+              sx={{ width: '100%', maxWidth: 280, border: 1, borderColor: 'divider', borderRadius: 1 }} /> :
+              pixQrFailed ? <Alert severity="warning">Não foi possível exibir a imagem. Use o código PIX Copia e Cola abaixo.</Alert> :
+                <Typography role="status">Gerando QR Code…</Typography>}
+            <TextField label="PIX Copia e Cola" value={bank.pix_copy_paste} multiline minRows={3} fullWidth
+              slotProps={{ input: { readOnly: true } }} />
+            <Button variant="outlined" onClick={() => copyValue(bank.pix_copy_paste, setPixCodeCopied)} sx={{ alignSelf: 'start' }}>
+              {pixCodeCopied ? 'PIX Copia e Cola copiado' : 'Copiar PIX Copia e Cola'}
+            </Button>
+          </>}
+        </Stack>
+      </Paper>}
+      {bank?.bank_name && <Paper variant="outlined" sx={{ p: 2 }}>
+        <Stack spacing={1}>
+          <Typography component="h2" variant="h6">Transferência bancária</Typography>
+          <Typography>Beneficiário: {bank.beneficiary_name}</Typography>
+          <Typography>CPF/CNPJ: {bank.beneficiary_document}</Typography>
+          <Typography>Banco: {bank.bank_code ? `${bank.bank_code} · ` : ''}{bank.bank_name}</Typography>
+          <Typography>Agência: {bank.branch}</Typography>
+          <Typography>Conta: {bank.account_number} · {accountType[bank.account_type] || bank.account_type}</Typography>
+        </Stack>
+      </Paper>}
+      </Stack>}
+      {panel === 'proof' && <PaymentProofSection payment={payment} slug={slug} csrf={csrf} accessToken={accessToken} />}
+    </> : <Alert severity="warning">Esta inscrição não possui dados de cobrança. Entre em contato com a organização do curso.</Alert>}
+    {payment && paymentStatus === 'confirmed' && <Alert severity="info">Para cancelar uma participação com pagamento confirmado, entre em contato com a organização do curso.</Alert>}
+    <Dialog open={cancelOpen} onClose={() => !cancelBusy && setCancelOpen(false)} aria-labelledby="cancel-enrollment-title">
+      <DialogTitle id="cancel-enrollment-title">Cancelar participação?</DialogTitle>
+      <DialogContent>
+        <Stack spacing={1}>
+          <Typography>Esta ação cancelará sua participação e a cobrança vinculada ao curso.</Typography>
+          <Typography variant="body2" color="text.secondary">A inscrição ficará registrada como cancelada para consulta administrativa.</Typography>
+          {cancelError && <Alert severity="error">{cancelError}</Alert>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={cancelBusy} onClick={() => setCancelOpen(false)}>Manter inscrição</Button>
+        <Button color="error" variant="contained" disabled={cancelBusy} onClick={cancelParticipation}>
+          {cancelBusy ? 'Cancelando…' : 'Confirmar cancelamento'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  </Stack>;
+}
+
+function PaymentProofSection({ payment, slug, csrf, accessToken }) {
+  const [status, setStatus] = useState(payment.payment_status || 'awaiting_payment');
+  const [proofs, setProofs] = useState(payment.proofs || []);
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const canUpload = ['awaiting_payment', 'rejected'].includes(status);
+
+  useEffect(() => {
+    if (!file || !file.type.startsWith('image/')) {
+      setPreview('');
+      return undefined;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!file || !accessToken) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const body = new FormData();
+      body.set('proof', file);
+      const response = await fetch('/api/courses/' + slug + '/payment/proof', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrf, 'X-Payment-Access-Token': accessToken },
+        body,
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível enviar o comprovante.');
+      setStatus(result.payment_status);
+      setProofs(result.proofs);
+      setFile(null);
+      setMessage('Comprovante recebido. O pagamento está em análise.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadProof(proof) {
+    setError('');
+    try {
+      const response = await fetch('/api/courses/' + slug + '/payment/proofs/' + proof.id, {
+        headers: { 'X-Payment-Access-Token': accessToken },
+      });
+      if (!response.ok) throw new Error('Não foi possível abrir este comprovante.');
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = proof.original_name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (failure) {
+      setError(failure.message);
+    }
+  }
+
+  const statusLabels = {
+    awaiting_payment: 'Aguardando pagamento', under_review: 'Em análise', rejected: 'Recusado',
+    confirmed: 'Confirmado', exempt: 'Isento', cancelled: 'Cancelado',
+  };
+  const proofLabels = { under_review: 'Em análise', rejected: 'Recusado', accepted: 'Aceito', superseded: 'Substituído' };
+
+  return <Paper component="form" variant="outlined" onSubmit={submit} sx={{
+    p: 2, borderColor: 'primary.main', borderWidth: 2,
+    bgcolor: 'background.paper',
+  }}>
+    <Stack spacing={1.5}>
+      <Typography component="h2" variant="h6">Comprovante de pagamento</Typography>
+      <Box><StatusBadge status={status} label={statusLabels[status] || status} /></Box>
+      {status === 'rejected' && proofs[0]?.review_note &&
+        <Alert severity="error">Motivo da recusa: {proofs[0].review_note}</Alert>}
+      {message && <Alert severity="success">{message}</Alert>}
+      {error && <Alert severity="error">{error}</Alert>}
+      {proofs.length > 0 && <Stack spacing={0.5}>
+        <Typography variant="subtitle2">Histórico de comprovantes</Typography>
+        {proofs.map((proof) => <Stack key={proof.id} direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }}
+          justifyContent="space-between" spacing={0.5}>
+          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+            {proof.original_name} · {proofLabels[proof.status] || proof.status} · {new Date(proof.submitted_at.replace(' ', 'T') + 'Z').toLocaleString('pt-BR')}
+          </Typography>
+          {accessToken && <Button size="small" onClick={() => downloadProof(proof)}>Baixar</Button>}
+        </Stack>)}
+      </Stack>}
+      {canUpload && accessToken ? <>
+        {file && <Stack spacing={1}>
+          <Typography variant="body2">Selecionado: {file.name} · {(file.size / (1024 * 1024)).toFixed(2)} MB</Typography>
+          {preview && <Box component="img" src={preview} alt="Prévia do comprovante selecionado"
+            sx={{ maxWidth: '100%', maxHeight: 260, objectFit: 'contain', alignSelf: 'start', borderRadius: 1 }} />}
+        </Stack>}
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <Button component="label" variant="contained" size="large" fullWidth disabled={busy}>
+            {file ? 'Escolher outro arquivo' : 'Anexar arquivo'}
+            <input hidden type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+              onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError(''); event.target.value = ''; }} />
+          </Button>
+          <Button component="label" variant="outlined" size="large" fullWidth disabled={busy}
+            sx={{ display: { xs: 'inline-flex', sm: 'none' } }}>
+            Tirar foto
+            <input hidden type="file" accept="image/*" capture="environment"
+              onChange={(event) => { setFile(event.target.files?.[0] ?? null); setError(''); event.target.value = ''; }} />
+          </Button>
+          {file && <Button type="submit" variant="contained" size="large" disabled={busy}>
+            {busy ? 'Enviando…' : 'Confirmar envio'}
+          </Button>}
+        </Stack>
+        <Typography variant="caption" color="text.secondary">PDF, JPG ou PNG · até 10 MB. O envio não confirma o pagamento.</Typography>
+      </> : !accessToken && canUpload ? <Alert severity="warning">
+        Para enviar o arquivo, abra o link seguro do comprovante recebido ao concluir a inscrição.
+      </Alert> : null}
+    </Stack>
+  </Paper>;
+}
+
+function EnrollmentForm({ slug, csrf, accepting }) {
   const [identifier, setIdentifier] = useState('');
   const [options, setOptions] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -152,10 +425,16 @@ function EnrollmentForm({ slug, csrf }) {
         body: JSON.stringify(data),
       });
       if (action === 'lookup') {
+        if (result.access_token) {
+          location.assign('/cursos/' + slug + '/inscricao/comprovante#' + result.access_token);
+          return;
+        }
         setOptions(result);
+        setPaymentMethod(result.payment_methods?.[0] ?? '');
         setIdentifier('');
       } else {
-        location.assign('/cursos/' + slug + '/inscricao/comprovante');
+        const access = result.access_token ? '#' + result.access_token : '';
+        location.assign('/cursos/' + slug + '/inscricao/comprovante' + access);
       }
     } catch (failure) {
       setError(failure.message);
@@ -169,24 +448,49 @@ function EnrollmentForm({ slug, csrf }) {
     {options ? <>
       <Typography fontWeight={700}>{options.athlete.name}</Typography>
       <Typography>{options.athlete.academy} · {options.athlete.region} · {options.athlete.graduation}</Typography>
+      {options.already_enrolled ? <>
+        <Alert severity="info">Esta inscrição já está registrada. Protocolo {options.existing_payment?.charge_reference || '—'} · Status: {({
+          awaiting_payment: 'Aguardando pagamento', under_review: 'Em análise', confirmed: 'Confirmado',
+          rejected: 'Recusado', exempt: 'Isento', cancelled: 'Cancelado',
+        })[options.existing_payment?.status] || 'Sem cobrança'}.</Alert>
+        {options.price_group_name && <Typography fontWeight={600}>{options.price_group_name}</Typography>}
+        <Typography>Valor da inscrição: {Number(options.amount_cents) === 0 ? 'Gratuito' : currency.format(options.amount_cents / 100)}</Typography>
+        {!options.existing_payment?.charge_reference && <Alert severity="success">Esta inscrição não possui cobrança.</Alert>}
+        <Button disabled={busy} onClick={() => { setOptions(null); setError(''); }} sx={{ alignSelf: 'start' }}>Nova consulta</Button>
+      </> : <>
       <Typography variant="body2">E-mail {Number(options.athlete.has_email) ? 'cadastrado' : 'ausente'} · Telefone {Number(options.athlete.has_phone) ? 'cadastrado' : 'ausente'}</Typography>
+      {options.price_group_name && <Typography fontWeight={600}>{options.price_group_name}</Typography>}
       <Typography fontWeight={700}>{Number(options.amount_cents) === 0 ? 'Gratuito' : currency.format(options.amount_cents / 100)}</Typography>
+      {Number(options.amount_cents) > 0 && options.payment_methods?.length > 0 && <FormControl>
+        <FormLabel id="payment-method-label">Forma de pagamento</FormLabel>
+        <RadioGroup aria-labelledby="payment-method-label" value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)}>
+          {options.payment_methods.includes('pix') && <FormControlLabel value="pix" control={<Radio />} label="PIX" />}
+          {options.payment_methods.includes('transfer') && <FormControlLabel value="transfer" control={<Radio />} label="Transferência bancária" />}
+        </RadioGroup>
+      </FormControl>}
+      {Number(options.amount_cents) > 0 && !options.payment_methods?.length &&
+        <Alert severity="error">As formas de pagamento ainda não estão configuradas. Avise a organização do curso.</Alert>}
       <Typography color="text.secondary">Se algum dado estiver incorreto, solicite a atualização à Federação antes de confirmar.</Typography>
       {options.periods.length > 0 ? <CourseSchedule periods={options.periods} /> :
         <Alert severity="info">Ainda não há atividades programadas para sua graduação.</Alert>}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-        <Button disabled={busy} variant="contained" onClick={() => submit('confirm', { token: options.token })}>Confirmar inscrição</Button>
+        <Button disabled={busy || (Number(options.amount_cents) > 0 && !paymentMethod)} variant="contained"
+          onClick={() => submit('confirm', { token: options.token, payment_method: paymentMethod })}>Confirmar inscrição</Button>
         <Button disabled={busy} onClick={() => { setOptions(null); setError(''); }}>Nova consulta</Button>
       </Stack>
+      </>}
     </> : <Stack component="form" spacing={2} onSubmit={(event) => {
       event.preventDefault();
       submit('lookup', { identifier });
     }}>
       <TextField required label="Registro FPRJ ou CPF" value={identifier}
         disabled={busy} onChange={(event) => setIdentifier(event.target.value)}
-        helperText="Registro com 5 dígitos ou CPF com 11 dígitos."
+        helperText={accepting ? 'Registro com 5 dígitos ou CPF com 11 dígitos.' : 'Consulte uma inscrição existente pelo Registro FPRJ ou CPF.'}
         slotProps={{ htmlInput: { maxLength: 20, inputMode: 'numeric' } }} />
-      <Button type="submit" disabled={busy || !identifier.trim()} sx={{ alignSelf: 'start' }} variant="contained">Buscar cadastro</Button>
+      {!accepting && <Alert severity="info">Novas inscrições estão indisponíveis. Você ainda pode consultar uma inscrição existente.</Alert>}
+      <Button type="submit" disabled={busy || !identifier.trim()} sx={{ alignSelf: 'start' }} variant="contained">
+        {accepting ? 'Buscar cadastro' : 'Consultar inscrição'}
+      </Button>
     </Stack>}
   </Stack>;
 }
@@ -391,6 +695,11 @@ function PriceBoard({ groups, grades, disabled, onChange }) {
           sx={{ flex: '1 0 240px', maxWidth: 320, p: 2, bgcolor: 'action.hover' }}>
           <Stack spacing={2}>
             <Typography component="h2" variant="subtitle1" fontWeight={700}>{groupName(group, index)}</Typography>
+            <TextField label="Nome do grupo" placeholder="Ex.: Faixas coloridas" value={group.name}
+              required={group.graduation_ids.length > 0}
+              helperText={group.graduation_ids.length ? 'Será exibido aos participantes.' : 'Adicione graduações para ativar este grupo.'}
+              disabled={disabled} inputProps={{ maxLength: 120 }}
+              onChange={(event) => onChange(replaceAt(columns, index, { ...group, name: event.target.value }))} />
             <GraduationSelect label="Graduações" disabled={disabled} grades={grades}
               value={group.graduation_ids.map(String)} unavailable={assignedElsewhere}
               onChange={(ids) => onChange(replaceAt(columns, index, { ...group, graduation_ids: ids }))} />

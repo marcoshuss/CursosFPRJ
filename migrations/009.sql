@@ -1,0 +1,2 @@
+ALTER TABLE banking_settings
+    ADD COLUMN IF NOT EXISTS pix_city VARCHAR(80) NOT NULL DEFAULT '' AFTER pix_key;

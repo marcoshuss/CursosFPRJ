@@ -2,12 +2,15 @@ services:
   app:
     build: .
     ports:
-      - "127.0.0.1:8087:8000"
+      - "8082:8000"
     environment:
       DB_HOST: db
       DB_NAME: cursos
       DB_USER: cursos
       DB_PASSWORD: ${DB_PASSWORD:-fprj-local}
+      PAYMENT_PROOF_DIR: /app/var/private-payments
+    volumes:
+      - payment_proofs:/app/var/private-payments
     depends_on:
       db:
         condition: service_healthy
@@ -27,3 +30,4 @@ services:
       - data:/var/lib/mysql
 volumes:
   data:
+  payment_proofs:

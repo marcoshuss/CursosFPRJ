@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Courses, PublicCourse } from './course-ui';
 import { Athletes } from './athlete-ui';
+import { BankConfiguration } from './banking-ui';
+import { EnrollmentAdmin } from './enrollment-admin-ui';
 import {
   Alert, AppBar, Box, Button, CircularProgress, Container, CssBaseline, Dialog,
   DialogContent, DialogTitle, Drawer, List, ListItemButton, MenuItem, Paper, Stack,
@@ -25,7 +27,7 @@ const labels = {
   configuration: 'Configuração',
   courses: 'Cursos',
   athletes: 'Atletas',
-  finance: 'Financeiro',
+  finance: 'Inscrições',
   attendance: 'Presença',
 };
 
@@ -119,10 +121,12 @@ function Dashboard({ session }) {
       <Paper component="nav" square sx={{ display: { xs: 'none', md: 'block' }, width: 224, px: 1, pt: 2 }}>
         {navigation}
       </Paper>
-      <Container component="main" maxWidth="md" sx={{ py: 4 }}>
+      <Container component="main" maxWidth={false} sx={{ width: { xs: '100%', sm: '90%', lg: '80%' }, mx: 'auto', py: 4 }}>
         <Stack spacing={2}>
           {error && <Alert severity="error">{error}</Alert>}
-          {area === 'courses' ? <Courses csrf={csrf} /> : area === 'athletes' ? <Athletes csrf={csrf} /> : <>
+          {area === 'courses' ? <Courses csrf={csrf} /> : area === 'athletes' ? <Athletes csrf={csrf} /> :
+            area === 'finance' ? <EnrollmentAdmin /> :
+            area === 'configuration' ? <BankConfiguration csrf={csrf} /> : <>
           <Typography component="h1" variant="h4">Administração</Typography>
           <Paper sx={{ p: 3 }}>
             <Typography variant="h6">{roles[admin.role]}</Typography>
@@ -139,7 +143,7 @@ function Dashboard({ session }) {
         </Stack>
       </Container>
     </Box>
-    <Dialog open={Boolean(area) && !['courses', 'athletes'].includes(area)} onClose={() => setArea('')} aria-labelledby="area-title">
+    <Dialog open={Boolean(area) && !['courses', 'athletes', 'configuration', 'finance'].includes(area)} onClose={() => setArea('')} aria-labelledby="area-title">
       <DialogTitle id="area-title">{labels[area]}</DialogTitle>
       <DialogContent>Seu perfil tem acesso a esta área. O módulo ainda está em desenvolvimento.</DialogContent>
       <Button onClick={() => setArea('')} sx={{ alignSelf: 'end', m: 2 }}>Fechar</Button>

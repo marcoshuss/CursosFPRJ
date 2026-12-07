@@ -95,6 +95,10 @@ function courseInput(PDO $db, array $input): array
             }
             $amount = courseNumber($group['amount_cents'] ?? null, 0);
             $ids = array_map($graduation, courseList($group, 'graduation_ids', 100));
+            $name = courseText($group, 'name', 120);
+            if ($ids && $name === '') {
+                throw new InvalidArgumentException('Informe um nome para cada grupo de preço com graduações.');
+            }
             foreach ($ids as $id) {
                 if (array_key_exists($id, $prices)) {
                     throw new InvalidArgumentException('Cada graduação pode pertencer a apenas um grupo de preço.');
@@ -102,7 +106,7 @@ function courseInput(PDO $db, array $input): array
                 $prices[$id] = $amount;
             }
             $groups[] = [
-                'name' => courseText($group, 'name', 120),
+                'name' => $name,
                 'amount_cents' => $amount,
                 'graduation_ids' => $ids,
             ];

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/auth.php';
 require __DIR__ . '/../src/courses.php';
+require __DIR__ . '/../src/payments.php';
 require __DIR__ . '/../src/athletes.php';
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -72,14 +73,66 @@ try {
             : ['error' => 'Curso não encontrado.'], $course ? 200 : 404);
     }
     if ($method === 'GET' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/receipt$~D', $path, $receiptPath)) {
-        $access = $_SESSION['enrollment_receipt'] ?? [];
-        $receipt = ($access['slug'] ?? null) === $receiptPath[1] && $access['expires'] > time()
-            ? enrollmentReceipt(database(), $receiptPath[1], $access['id']) : null;
-        respond($receipt ? ['receipt' => $receipt] : ['error' => 'Comprovante indisponível nesta sessão.'], $receipt ? 200 : 404);
+        $db = database();
+        $paymentToken = $_SERVER['HTTP_X_PAYMENT_ACCESS_TOKEN'] ?? '';
+        $receipt = $paymentToken !== '' ? enrollmentReceiptByAccessToken($db, $receiptPath[1], $paymentToken) : null;
+        $sessionToken = null;
+        if ($paymentToken === '') {
+            $access = $_SESSION['enrollment_receipt'] ?? [];
+            $receipt = ($access['slug'] ?? null) === $receiptPath[1] && ($access['expires'] ?? 0) > time()
+                ? enrollmentReceipt($db, $receiptPath[1], (string) $access['id']) : null;
+            $sessionToken = $receipt ? ($_SESSION['payment_access'][$receipt['id']] ?? null) : null;
+        }
+        respond($receipt ? ['receipt' => $receipt, 'csrf' => $_SESSION['csrf'], 'access_token' => $sessionToken] :
+            ['error' => 'Comprovante indisponível. Abra o link seguro da inscrição.'], $receipt ? 200 : 404);
+    }
+    if ($method === 'GET' && preg_match('~^/api/courses/([a-z0-9-]+)/payment/proofs/([1-9][0-9]*)$~D', $path, $proofPath)) {
+        $proof = paymentProofForAccessToken(database(), $proofPath[1], $_SERVER['HTTP_X_PAYMENT_ACCESS_TOKEN'] ?? '', (int) $proofPath[2]);
+        $storageName = $proof['storage_name'] ?? '';
+        if (!$proof || !preg_match('/^[a-f0-9]{32}\.(pdf|jpg|png)$/D', $storageName)) {
+            respond(['error' => 'Comprovante não encontrado.'], 404);
+        }
+        $filePath = paymentProofStorageDirectory() . DIRECTORY_SEPARATOR . $storageName;
+        if (!is_file($filePath)) {
+            respond(['error' => 'Comprovante não encontrado.'], 404);
+        }
+        header('Content-Type: ' . $proof['mime_type']);
+        header('Content-Disposition: inline; filename="comprovante.' . pathinfo($storageName, PATHINFO_EXTENSION) . '"');
+        header('Content-Length: ' . filesize($filePath));
+        header('Cache-Control: private, no-store');
+        readfile($filePath);
+        exit;
     }
 
     if ($method === 'POST' && !hash_equals($_SESSION['csrf'], $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '')) {
         respond(['error' => 'Sessão expirada. Atualize a página.'], 403);
+    }
+
+    if ($method === 'POST' && preg_match('~^/api/courses/([a-z0-9-]+)/payment/proof$~D', $path, $proofUpload)) {
+        $result = submitPaymentProof(database(), $proofUpload[1], $_SERVER['HTTP_X_PAYMENT_ACCESS_TOKEN'] ?? '', $_FILES['proof'] ?? null);
+        respond($result);
+    }
+
+    if ($method === 'POST' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/cancel$~D', $path, $enrollmentCancel)) {
+        respond(cancelEnrollmentParticipation(database(), $enrollmentCancel[1], $_SERVER['HTTP_X_PAYMENT_ACCESS_TOKEN'] ?? ''));
+    }
+
+    if ($method === 'POST' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/recover-payment$~D', $path, $recover)) {
+        $db = database();
+        if (!loginAllowed($db, 'enrollment:' . $_SERVER['REMOTE_ADDR'], 25)) {
+            respond(['error' => 'Muitas consultas. Aguarde 15 minutos.'], 429);
+        }
+        $input = json_decode(file_get_contents('php://input', false, null, 0, 2048), true);
+        if (!is_array($input)) {
+            throw new InvalidArgumentException('Dados inválidos.');
+        }
+        $registration = courseText($input, 'registration', 5);
+        $cpf = courseText($input, 'cpf', 20);
+        $accessToken = recoverEnrollmentPaymentAccess($db, $recover[1], $registration, $cpf);
+        if (!$accessToken) {
+            respond(['error' => 'Não localizamos uma inscrição paga com esses dados. Confira o Registro FPRJ e o CPF.'], 404);
+        }
+        respond(['access_token' => $accessToken]);
     }
 
     if ($method === 'POST' && preg_match('~^/api/courses/([a-z0-9-]+)/enrollment/(lookup|confirm)$~D', $path, $enroll)) {
@@ -93,7 +146,10 @@ try {
             if (!loginAllowed($db, 'enrollment:' . $_SERVER['REMOTE_ADDR'], 25)) {
                 respond(['error' => 'Muitas consultas. Aguarde 15 minutos.'], 429);
             }
-            $course = enrollmentCourse($db, $slug);
+            $course = courseDetail($db, $slug, true);
+            if (!$course) {
+                throw new InvalidArgumentException('Curso não encontrado.');
+            }
             $identifier = courseText($input, 'identifier', 40);
             $digits = preg_replace('/[. -]/', '', $identifier);
             $kind = $input['kind'] ?? match (true) {
@@ -105,6 +161,16 @@ try {
                 throw new InvalidArgumentException('Dados da inscrição inválidos.');
             }
             $options = enrollmentOptions($db, $course, $kind, $identifier);
+            $alreadyEnrolled = (bool) ($options['already_enrolled'] ?? false);
+            if (!$alreadyEnrolled && !enrollmentOpen($course)) {
+                throw new InvalidArgumentException('Este curso está com as inscrições indisponíveis.');
+            }
+            if ($alreadyEnrolled) {
+                $paymentId = $options['payment_id'];
+                unset($options['payment_id']);
+                $accessToken = $paymentId ? issuePaymentAccessToken($db, $paymentId) : null;
+                respond($options + ['access_token' => $accessToken]);
+            }
             $token = bin2hex(random_bytes(32));
             $_SESSION['enrollment'] = [
                 'slug' => $slug, 'registration' => $options['athlete']['registration'],
@@ -118,9 +184,15 @@ try {
             || !hash_equals($pending['token'] ?? '', courseText($input, 'token', 64))) {
             respond(['error' => 'A consulta expirou. Busque o cadastro novamente.'], 409);
         }
-        $id = confirmEnrollment($db, $slug, $pending['registration'], $pending['version']);
+        $paymentMethod = isset($input['payment_method']) && is_string($input['payment_method'])
+            ? $input['payment_method'] : null;
+        $confirmation = confirmEnrollment($db, $slug, $pending['registration'], $pending['version'], $paymentMethod);
+        $id = $confirmation['id'];
         $_SESSION['enrollment_receipt'] = ['slug' => $slug, 'id' => $id, 'expires' => time() + 3600];
-        respond(['id' => $id]);
+        if ($confirmation['access_token']) {
+            $_SESSION['payment_access'][$id] = $confirmation['access_token'];
+        }
+        respond($confirmation);
     }
 
     if ($method === 'POST' && $path === '/api/admin/logout') {
@@ -160,9 +232,14 @@ try {
 
     $statusRoute = $method === 'GET' && $path === '/api/admin/session';
     $areaRoute = $method === 'GET' && preg_match('~^/api/admin/areas/(configuration|courses|athletes|finance|attendance)$~D', $path, $matches);
+    $configurationRoute = preg_match('~^/api/admin/configuration/banking$~D', $path) === 1;
     $courseRoute = preg_match('~^/api/admin/courses(?:/([1-9][0-9]{0,17})(/program)?)?$~D', $path, $coursePath);
     $athleteRoute = preg_match('~^/api/admin/athletes(?:/(template|preview|import))?$~D', $path, $athletePath);
-    if (!$statusRoute && !$areaRoute && !$courseRoute && !$athleteRoute) {
+    $enrollmentAdminRoute = $method === 'GET' && $path === '/api/admin/enrollments';
+    $enrollmentProofsRoute = $method === 'GET' && preg_match('~^/api/admin/enrollments/([1-9][0-9]{0,17})/proofs$~D', $path, $enrollmentProofsPath);
+    $adminProofFileRoute = $method === 'GET' && preg_match('~^/api/admin/payment-proofs/([1-9][0-9]{0,17})$~D', $path, $adminProofPath);
+    if (!$statusRoute && !$areaRoute && !$configurationRoute && !$courseRoute && !$athleteRoute && !$enrollmentAdminRoute
+        && !$enrollmentProofsRoute && !$adminProofFileRoute) {
         respond(['error' => 'Página não encontrada.'], 404);
     }
 
@@ -194,6 +271,49 @@ try {
     }
     if (!$admin) {
         respond(['error' => 'Entre para continuar.'], 401);
+    }
+    if ($configurationRoute) {
+        if (!permitted($db, $admin, 'configuration')) {
+            respond(['error' => 'Somente o administrador geral pode configurar os dados bancários.'], 403);
+        }
+        if ($method === 'GET') {
+            respond(['banking' => bankingSettingsForAdmin($db)]);
+        }
+        if ($method === 'POST') {
+            respond(['banking' => saveBankingSettings($db, $_POST)]);
+        }
+        respond(['error' => 'Método inválido.'], 405);
+    }
+    if ($enrollmentAdminRoute) {
+        if (!permitted($db, $admin, 'finance')) {
+            respond(['error' => 'Seu perfil não pode consultar inscrições.'], 403);
+        }
+        respond(adminEnrollmentList($db, $admin, $_GET));
+    }
+    if ($enrollmentProofsRoute) {
+        if (!permitted($db, $admin, 'finance')) {
+            respond(['error' => 'Seu perfil não pode consultar comprovantes.'], 403);
+        }
+        respond(['proofs' => adminEnrollmentProofs($db, $admin, (int) $enrollmentProofsPath[1])]);
+    }
+    if ($adminProofFileRoute) {
+        if (!permitted($db, $admin, 'finance')) {
+            respond(['error' => 'Seu perfil não pode consultar comprovantes.'], 403);
+        }
+        $proof = adminPaymentProofFile($db, $admin, (int) $adminProofPath[1]);
+        if (!$proof) {
+            respond(['error' => 'Comprovante não encontrado.'], 404);
+        }
+        $filePath = paymentProofStorageDirectory() . DIRECTORY_SEPARATOR . $proof['storage_name'];
+        if (!is_file($filePath)) {
+            respond(['error' => 'Comprovante não encontrado.'], 404);
+        }
+        header('Content-Type: ' . $proof['mime_type']);
+        header('Content-Disposition: inline; filename="comprovante.' . pathinfo($proof['storage_name'], PATHINFO_EXTENSION) . '"');
+        header('Content-Length: ' . filesize($filePath));
+        header('Cache-Control: private, no-store');
+        readfile($filePath);
+        exit;
     }
     if ($athleteRoute) {
         if (!permitted($db, $admin, 'athletes')) {

@@ -253,6 +253,32 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
     if (!$athlete) {
         throw new InvalidArgumentException('Cadastro federativo não localizado. Confira o identificador ou procure a Federação.');
     }
+    $priceGroupName = null;
+    foreach ($course['price_groups'] as $index => $group) {
+        if (in_array((string) $athlete['graduation_id'], array_map('strval', $group['graduation_ids'] ?? []), true)) {
+            $priceGroupName = trim((string) ($group['name'] ?? '')) ?: 'Grupo ' . ($index + 1);
+            break;
+        }
+    }
+    $existingEnrollment = courseRows($db, 'SELECT e.id, e.amount_cents, p.id AS payment_id, p.payment_status, p.charge_reference
+        FROM enrollments e LEFT JOIN enrollment_payment_details p ON p.enrollment_id = e.id
+        WHERE e.course_id = ? AND e.registration = ?', [$course['id'], $athlete['registration']])[0] ?? null;
+    if ($existingEnrollment) {
+        unset($athlete['graduation_id'], $athlete['region_id']);
+        return [
+            'athlete' => $athlete,
+            'amount_cents' => (int) $existingEnrollment['amount_cents'],
+            'price_group_name' => $priceGroupName,
+            'periods' => [],
+            'payment_methods' => [],
+            'already_enrolled' => true,
+            'payment_id' => $existingEnrollment['payment_id'] === null ? null : (int) $existingEnrollment['payment_id'],
+            'existing_payment' => [
+                'status' => $existingEnrollment['payment_status'],
+                'charge_reference' => $existingEnrollment['charge_reference'],
+            ],
+        ];
+    }
     $prices = array_column($course['prices'], 'amount_cents', 'graduation_id');
     $price = $prices[$athlete['graduation_id']] ?? null;
     if ($price === null || (!$course['allow_other_regions'] && (int) $athlete['region_id'] !== (int) $course['region_id'])) {
@@ -267,7 +293,13 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
         }
     }
     unset($athlete['graduation_id'], $athlete['region_id']);
-    return ['athlete' => $athlete, 'amount_cents' => $price, 'periods' => $periods];
+    return [
+        'athlete' => $athlete,
+        'amount_cents' => $price,
+        'price_group_name' => $priceGroupName,
+        'periods' => $periods,
+        'payment_methods' => $price > 0 ? bankingMethods(bankingSettings($db)) : [],
+    ];
 }
 
 function enrollmentVersion(array $options): string
@@ -275,7 +307,7 @@ function enrollmentVersion(array $options): string
     return hash('sha256', json_encode($options, JSON_THROW_ON_ERROR));
 }
 
-function confirmEnrollment(PDO $db, string $slug, string $registration, string $version): string
+function confirmEnrollment(PDO $db, string $slug, string $registration, string $version, ?string $paymentMethod): array
 {
     $db->beginTransaction();
     try {
@@ -285,10 +317,25 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
         }
         courseRows($db, 'SELECT registration FROM athletes WHERE registration = ? FOR UPDATE', [$registration]);
         $course = enrollmentCourse($db, $slug);
-        $existing = courseRows($db, 'SELECT id FROM enrollments WHERE course_id = ? AND registration = ?', [$row['id'], $registration])[0] ?? null;
+        $existing = courseRows($db, 'SELECT id, amount_cents FROM enrollments WHERE course_id = ? AND registration = ? FOR UPDATE',
+            [$row['id'], $registration])[0] ?? null;
         if ($existing) {
+            $existingPayment = courseRows($db, 'SELECT id FROM enrollment_payment_details WHERE enrollment_id = ?', [$existing['id']])[0] ?? null;
+            $accessToken = null;
+            if (!$existingPayment && (int) $existing['amount_cents'] > 0) {
+                $options = enrollmentOptions($db, $course, 'registration', $registration);
+                if (!hash_equals($version, enrollmentVersion($options))) {
+                    throw new CourseConflict('Os dados da inscrição mudaram. Consulte o cadastro novamente.');
+                }
+                if (!is_string($paymentMethod) || !in_array($paymentMethod, $options['payment_methods'], true)) {
+                    throw new InvalidArgumentException('Selecione uma forma de pagamento disponível.');
+                }
+                $accessToken = createEnrollmentPayment($db, (int) $existing['id'], (int) $existing['amount_cents'], $paymentMethod);
+            } elseif ($existingPayment) {
+                $accessToken = issuePaymentAccessToken($db, (int) $existingPayment['id']);
+            }
             $db->commit();
-            return (string) $existing['id'];
+            return ['id' => (string) $existing['id'], 'access_token' => $accessToken];
         }
         $options = enrollmentOptions($db, $course, 'registration', $registration);
         if (!hash_equals($version, enrollmentVersion($options))) {
@@ -298,9 +345,16 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
         courseChange($db, 'INSERT INTO enrollments (course_id, registration, athlete_name, academy, region, graduation, amount_cents)
             VALUES (?, ?, ?, ?, ?, ?, ?)', [$row['id'], $registration, $athlete['name'], $athlete['academy'],
             $athlete['region'], $athlete['graduation'], $options['amount_cents']]);
-        $id = $db->lastInsertId();
+        $id = (int) $db->lastInsertId();
+        $accessToken = null;
+        if ($options['amount_cents'] > 0) {
+            if (!is_string($paymentMethod) || !in_array($paymentMethod, $options['payment_methods'], true)) {
+                throw new InvalidArgumentException('Selecione uma forma de pagamento disponível.');
+            }
+            $accessToken = createEnrollmentPayment($db, $id, (int) $options['amount_cents'], $paymentMethod);
+        }
         $db->commit();
-        return $id;
+        return ['id' => (string) $id, 'access_token' => $accessToken];
     } catch (Throwable $error) {
         $db->rollBack();
         throw $error;
@@ -309,6 +363,128 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
 
 function enrollmentReceipt(PDO $db, string $slug, string $id): ?array
 {
-    return courseRows($db, 'SELECT e.id, e.athlete_name, e.academy, e.graduation, e.amount_cents, c.name AS course_name
+    $receipt = courseRows($db, 'SELECT e.id, e.athlete_name, e.academy, e.graduation, e.amount_cents,
+        e.participation_status, c.name AS course_name
         FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.slug = ? AND e.id = ?', [$slug, $id])[0] ?? null;
+    if (!$receipt) {
+        return null;
+    }
+    $payment = courseRows($db, 'SELECT id, charge_reference, method, amount_cents, bank_snapshot, payment_status, created_at
+        FROM enrollment_payment_details WHERE enrollment_id = ?', [$id])[0] ?? null;
+    if ($payment) {
+        $paymentId = (int) $payment['id'];
+        $payment['bank_snapshot'] = json_decode($payment['bank_snapshot'], true, flags: JSON_THROW_ON_ERROR);
+        $payment['proofs'] = paymentProofHistory($db, $paymentId);
+        unset($payment['id']);
+    }
+    $receipt['payment'] = $payment;
+    return $receipt;
+}
+
+function enrollmentReceiptByAccessToken(PDO $db, string $slug, string $accessToken): ?array
+{
+    $paymentId = paymentIdForAccessToken($db, $slug, $accessToken);
+    if (!$paymentId) {
+        return null;
+    }
+    $row = courseRows($db, 'SELECT e.id FROM enrollment_payment_details p
+        JOIN enrollments e ON e.id = p.enrollment_id WHERE p.id = ?', [$paymentId])[0] ?? null;
+    return $row ? enrollmentReceipt($db, $slug, (string) $row['id']) : null;
+}
+
+function recoverEnrollmentPaymentAccess(PDO $db, string $slug, string $registration, string $cpf): ?string
+{
+    $registration = trim($registration);
+    $cpf = preg_replace('/[. -]/', '', trim($cpf));
+    if (!preg_match('/^[0-9]{5}$/D', $registration) || !preg_match('/^[0-9]{11}$/D', $cpf)) {
+        throw new InvalidArgumentException('Informe o Registro FPRJ com 5 dígitos e o CPF com 11 dígitos.');
+    }
+    $row = courseRows($db, 'SELECT p.id AS payment_id FROM courses c
+        JOIN enrollments e ON e.course_id = c.id
+        JOIN athletes a ON a.registration = e.registration
+        JOIN enrollment_payment_details p ON p.enrollment_id = e.id
+        WHERE c.slug = ? AND a.registration = ? AND a.cpf = ?', [$slug, $registration, $cpf])[0] ?? null;
+    if (!$row) {
+        return null;
+    }
+    return issuePaymentAccessToken($db, (int) $row['payment_id']);
+}
+
+function adminEnrollmentList(PDO $db, array $admin, array $query): array
+{
+    $courseId = filter_var($query['course'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+    $page = max(1, min(100000, (int) ($query['page'] ?? 1)));
+    $searchValue = $query['search'] ?? '';
+    if (!is_string($searchValue)) {
+        throw new InvalidArgumentException('Pesquisa inválida.');
+    }
+    $search = trim($searchValue);
+    if (strlen($search) > 120) {
+        throw new InvalidArgumentException('A pesquisa deve ter até 120 caracteres.');
+    }
+    $regionFilter = '';
+    $courseParams = [];
+    if (!in_array($admin['role'], ['administrator', 'state_manager'], true)) {
+        $regions = courseRows($db, 'SELECT region_id FROM admin_regions WHERE admin_id = ?', [$admin['id']]);
+        if (!$regions) {
+            return ['courses' => [], 'enrollments' => [], 'total' => 0, 'page' => 1, 'pages' => 0];
+        }
+        $regionIds = array_map(static fn ($row) => (int) $row['region_id'], $regions);
+        $regionFilter = ' WHERE c.region_id IN (' . implode(',', array_fill(0, count($regionIds), '?')) . ')';
+        $courseParams = $regionIds;
+    }
+    $courses = courseRows($db, 'SELECT c.id, c.name, r.name AS region FROM courses c
+        LEFT JOIN regions r ON r.id = c.region_id' . $regionFilter . ' ORDER BY c.starts_on DESC, c.name', $courseParams);
+    if ($courseId !== null) {
+        $course = courseRows($db, 'SELECT id, region_id FROM courses WHERE id = ?', [$courseId])[0] ?? null;
+        if (!$course || !permitted($db, $admin, 'finance', $course['region_id'] === null ? null : (int) $course['region_id'])) {
+            throw new InvalidArgumentException('Curso não encontrado ou sem permissão.');
+        }
+    }
+    if ($courseId === null) {
+        return ['courses' => $courses, 'enrollments' => [], 'total' => 0, 'page' => 1, 'pages' => 0];
+    }
+    $where = ['e.course_id = ?'];
+    $params = [$courseId];
+    if ($search !== '') {
+        $where[] = '(e.athlete_name LIKE ? OR e.academy LIKE ? OR e.registration LIKE ?)';
+        $term = '%' . $search . '%';
+        array_push($params, $term, $term, $term);
+    }
+    $clause = implode(' AND ', $where);
+    $total = (int) (courseRows($db, 'SELECT COUNT(*) AS count FROM enrollments e WHERE ' . $clause, $params)[0]['count'] ?? 0);
+    $perPage = 25;
+    $pages = (int) ceil($total / $perPage);
+    $page = $pages ? min($page, $pages) : 1;
+    $enrollments = courseRows($db, 'SELECT e.id, e.registration, e.athlete_name, e.academy, e.region, e.graduation,
+        e.participation_status,
+        e.amount_cents, e.created_at, p.charge_reference, p.method, p.payment_status
+        FROM enrollments e LEFT JOIN enrollment_payment_details p ON p.enrollment_id = e.id
+        WHERE ' . $clause . ' ORDER BY e.created_at DESC, e.id DESC LIMIT ' . $perPage . ' OFFSET ' . (($page - 1) * $perPage), $params);
+    return ['courses' => $courses, 'enrollments' => $enrollments, 'total' => $total, 'page' => $page, 'pages' => $pages];
+}
+
+function adminEnrollmentProofs(PDO $db, array $admin, int $enrollmentId): array
+{
+    $enrollment = courseRows($db, 'SELECT e.id, c.region_id FROM enrollments e
+        JOIN courses c ON c.id = e.course_id WHERE e.id = ?', [$enrollmentId])[0] ?? null;
+    if (!$enrollment || !permitted($db, $admin, 'finance', $enrollment['region_id'] === null ? null : (int) $enrollment['region_id'])) {
+        throw new InvalidArgumentException('Inscrição não encontrada ou sem permissão.');
+    }
+    return courseRows($db, 'SELECT f.id, f.original_name, f.mime_type, f.size_bytes, f.status, f.submitted_at, f.review_note
+        FROM payment_proofs f JOIN enrollment_payment_details p ON p.id = f.payment_id
+        WHERE p.enrollment_id = ? ORDER BY f.submitted_at DESC, f.id DESC', [$enrollmentId]);
+}
+
+function adminPaymentProofFile(PDO $db, array $admin, int $proofId): ?array
+{
+    $proof = courseRows($db, 'SELECT f.storage_name, f.mime_type, f.original_name, c.region_id
+        FROM payment_proofs f JOIN enrollment_payment_details p ON p.id = f.payment_id
+        JOIN enrollments e ON e.id = p.enrollment_id JOIN courses c ON c.id = e.course_id
+        WHERE f.id = ?', [$proofId])[0] ?? null;
+    if (!$proof || !permitted($db, $admin, 'finance', $proof['region_id'] === null ? null : (int) $proof['region_id'])
+        || !preg_match('/^[a-f0-9]{32}\.(pdf|jpg|png)$/D', $proof['storage_name'])) {
+        return null;
+    }
+    return $proof;
 }
