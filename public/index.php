@@ -236,10 +236,11 @@ try {
     $courseRoute = preg_match('~^/api/admin/courses(?:/([1-9][0-9]{0,17})(/program)?)?$~D', $path, $coursePath);
     $athleteRoute = preg_match('~^/api/admin/athletes(?:/(template|preview|import))?$~D', $path, $athletePath);
     $enrollmentAdminRoute = $method === 'GET' && $path === '/api/admin/enrollments';
+    $enrollmentPaymentRoute = $method === 'POST' && preg_match('~^/api/admin/enrollments/([1-9][0-9]{0,17})/payment$~D', $path, $enrollmentPaymentPath);
     $enrollmentProofsRoute = $method === 'GET' && preg_match('~^/api/admin/enrollments/([1-9][0-9]{0,17})/proofs$~D', $path, $enrollmentProofsPath);
     $adminProofFileRoute = $method === 'GET' && preg_match('~^/api/admin/payment-proofs/([1-9][0-9]{0,17})$~D', $path, $adminProofPath);
     if (!$statusRoute && !$areaRoute && !$configurationRoute && !$courseRoute && !$athleteRoute && !$enrollmentAdminRoute
-        && !$enrollmentProofsRoute && !$adminProofFileRoute) {
+        && !$enrollmentPaymentRoute && !$enrollmentProofsRoute && !$adminProofFileRoute) {
         respond(['error' => 'Página não encontrada.'], 404);
     }
 
@@ -277,27 +278,35 @@ try {
             respond(['error' => 'Somente o administrador geral pode configurar os dados bancários.'], 403);
         }
         if ($method === 'GET') {
-            respond(['banking' => bankingSettingsForAdmin($db)]);
+            respond(['accounts' => bankingAccountsForAdmin($db)]);
         }
         if ($method === 'POST') {
-            respond(['banking' => saveBankingSettings($db, $_POST)]);
+            respond(saveBankingSettings($db, $_POST));
         }
         respond(['error' => 'Método inválido.'], 405);
     }
     if ($enrollmentAdminRoute) {
-        if (!permitted($db, $admin, 'finance')) {
+        if (!in_array('finance', $areas, true)) {
             respond(['error' => 'Seu perfil não pode consultar inscrições.'], 403);
         }
         respond(adminEnrollmentList($db, $admin, $_GET));
     }
+    if ($enrollmentPaymentRoute) {
+        if (!in_array('finance', $areas, true)) {
+            respond(['error' => 'Seu perfil não pode alterar pagamentos.'], 403);
+        }
+        $data = json_decode(file_get_contents('php://input', false, null, 0, 8192), true);
+        respond(['payment_status' => updateEnrollmentPaymentStatus($db, $admin, (int) $enrollmentPaymentPath[1],
+            $data['payment_status'] ?? null, $data['previous_status'] ?? null)]);
+    }
     if ($enrollmentProofsRoute) {
-        if (!permitted($db, $admin, 'finance')) {
+        if (!in_array('finance', $areas, true)) {
             respond(['error' => 'Seu perfil não pode consultar comprovantes.'], 403);
         }
         respond(['proofs' => adminEnrollmentProofs($db, $admin, (int) $enrollmentProofsPath[1])]);
     }
     if ($adminProofFileRoute) {
-        if (!permitted($db, $admin, 'finance')) {
+        if (!in_array('finance', $areas, true)) {
             respond(['error' => 'Seu perfil não pode consultar comprovantes.'], 403);
         }
         $proof = adminPaymentProofFile($db, $admin, (int) $adminProofPath[1]);
@@ -379,6 +388,7 @@ try {
                 'courses' => courseRows($db, 'SELECT c.id, c.name, c.status, c.slug, c.starts_on, r.name AS region
                     FROM courses c LEFT JOIN regions r ON r.id = c.region_id ORDER BY c.updated_at DESC, c.id DESC'),
                 'regions' => courseRows($db, 'SELECT id, name FROM regions ORDER BY name'),
+                'banking_accounts' => courseRows($db, 'SELECT id, label FROM banking_settings ORDER BY id'),
                 'graduations' => courseRows($db, 'SELECT id, name FROM graduations WHERE active = TRUE ORDER BY sort_order'),
             ]);
         }

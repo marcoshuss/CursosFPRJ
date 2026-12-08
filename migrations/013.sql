@@ -1,0 +1,2 @@
+ALTER TABLE courses
+    ADD COLUMN IF NOT EXISTS banking_id INT UNSIGNED NOT NULL DEFAULT 1 REFERENCES banking_settings(id);

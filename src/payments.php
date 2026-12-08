@@ -133,9 +133,9 @@ function pixBrCode(array $settings, int $amountCents, string $txid): string
     return $payload . brCodeCrc16($payload);
 }
 
-function bankingSettings(PDO $db): array
+function bankingSettings(PDO $db, int $id): array
 {
-    return courseRows($db, 'SELECT * FROM banking_settings WHERE id = 1')[0] ?? [];
+    return courseRows($db, 'SELECT * FROM banking_settings WHERE id = ?', [$id])[0] ?? [];
 }
 
 function bankingMethods(array $settings): array
@@ -173,27 +173,22 @@ function bankingSnapshot(array $settings): array
     return $snapshot;
 }
 
-function bankingSettingsForAdmin(PDO $db): array
+function bankingAccountsForAdmin(PDO $db): array
 {
-    $settings = bankingSettings($db);
-    return [
-        'beneficiary_name' => $settings['beneficiary_name'] ?? '',
-        'beneficiary_document' => $settings['beneficiary_document'] ?? '',
-        'bank_name' => $settings['bank_name'] ?? '',
-        'bank_code' => $settings['bank_code'] ?? '',
-        'branch' => $settings['branch'] ?? '',
-        'account_number' => $settings['account_number'] ?? '',
-        'account_type' => $settings['account_type'] ?? '',
-        'pix_key_type' => $settings['pix_key_type'] ?? '',
-        'pix_key' => $settings['pix_key'] ?? '',
-        'pix_city' => $settings['pix_city'] ?? '',
-        'updated_at' => $settings['updated_at'] ?? null,
-    ];
+    return courseRows($db, 'SELECT id, label, beneficiary_name, beneficiary_document, bank_name, bank_code,
+        branch, account_number, account_type, pix_key_type, pix_key, pix_city, updated_at
+        FROM banking_settings ORDER BY id');
 }
 
 function saveBankingSettings(PDO $db, array $input): array
 {
+    $id = courseNumber($input['id'] ?? null);
+    $label = courseText($input, 'label', 120);
+    if ($label === '') {
+        throw new InvalidArgumentException('Informe um nome para identificar a conta.');
+    }
     $fields = [
+        'label' => $label,
         'beneficiary_name' => courseText($input, 'beneficiary_name', 160),
         'beneficiary_document' => preg_replace('/\D/', '', courseText($input, 'beneficiary_document', 24)),
         'bank_name' => courseText($input, 'bank_name', 160),
@@ -222,18 +217,17 @@ function saveBankingSettings(PDO $db, array $input): array
         throw new InvalidArgumentException('Informe a cidade do beneficiário para gerar o PIX com valor e referência.');
     }
 
-    $db->beginTransaction();
-    try {
-        $query = $db->prepare('UPDATE banking_settings SET beneficiary_name = ?, beneficiary_document = ?, bank_name = ?,
-            bank_code = ?, branch = ?, account_number = ?, account_type = ?, pix_key_type = ?, pix_key = ?, pix_city = ?
-            WHERE id = 1');
-        $query->execute(array_values($fields));
-        $db->commit();
-    } catch (Throwable $error) {
-        $db->rollBack();
-        throw $error;
+    $assignments = implode(', ', array_map(static fn ($key) => "$key = ?", array_keys($fields)));
+    if ($id === null) {
+        courseChange($db, "INSERT INTO banking_settings SET $assignments", array_values($fields));
+        $id = (int) $db->lastInsertId();
+    } else {
+        if (!bankingSettings($db, $id)) {
+            throw new InvalidArgumentException('Conta bancária não encontrada.');
+        }
+        courseChange($db, "UPDATE banking_settings SET $assignments WHERE id = ?", [...array_values($fields), $id]);
     }
-    return bankingSettingsForAdmin($db);
+    return ['id' => $id, 'accounts' => bankingAccountsForAdmin($db)];
 }
 
 function issuePaymentAccessToken(PDO $db, int $paymentId): string
@@ -417,12 +411,50 @@ function paymentProofForAccessToken(PDO $db, string $slug, string $accessToken, 
         [$slug, $proofId, hash('sha256', $accessToken)])[0] ?? null;
 }
 
-function createEnrollmentPayment(PDO $db, int $enrollmentId, int $amountCents, string $method): ?string
+function updateEnrollmentPaymentStatus(PDO $db, array $admin, int $enrollmentId, mixed $status, mixed $previousStatus): string
+{
+    $proofStatus = match ($status) {
+        'confirmed' => 'accepted',
+        'rejected' => 'rejected',
+        'awaiting_payment' => 'superseded',
+        default => throw new InvalidArgumentException('Selecione uma situação de pagamento válida.'),
+    };
+
+    $db->beginTransaction();
+    try {
+        $payment = courseRows($db, 'SELECT p.id, p.payment_status, e.participation_status, c.region_id
+            FROM enrollments e JOIN enrollment_payment_details p ON p.enrollment_id = e.id
+            JOIN courses c ON c.id = e.course_id WHERE e.id = ? FOR UPDATE', [$enrollmentId])[0] ?? null;
+        if (!$payment || !permitted($db, $admin, 'finance', isset($payment['region_id']) ? (int) $payment['region_id'] : null)) {
+            throw new InvalidArgumentException('Cobrança não encontrada ou sem permissão.');
+        }
+        if ($payment['participation_status'] === 'cancelled' || in_array($payment['payment_status'], ['cancelled', 'exempt'], true)) {
+            throw new CourseConflict('Esta cobrança não pode ser alterada.');
+        }
+        if ($payment['payment_status'] !== $previousStatus) {
+            throw new CourseConflict('O pagamento mudou. Consulte a lista atualizada.');
+        }
+
+        if ($payment['payment_status'] !== $status) {
+            courseChange($db, 'UPDATE enrollment_payment_details SET payment_status = ? WHERE id = ?', [$status, $payment['id']]);
+            courseChange($db, "UPDATE payment_proofs SET status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+                review_note = '' WHERE payment_id = ? AND status <> 'superseded'
+                ORDER BY submitted_at DESC, id DESC LIMIT 1", [$proofStatus, $admin['id'], $payment['id']]);
+        }
+        $db->commit();
+        return $status;
+    } catch (Throwable $error) {
+        $db->rollBack();
+        throw $error;
+    }
+}
+
+function createEnrollmentPayment(PDO $db, int $enrollmentId, int $amountCents, string $method, int $bankingId): ?string
 {
     if ($amountCents <= 0) {
         return null;
     }
-    $settings = bankingSettings($db);
+    $settings = bankingSettings($db, $bankingId);
     if (!in_array($method, bankingMethods($settings), true)) {
         throw new InvalidArgumentException('A forma de pagamento selecionada não está configurada. Atualize os dados e tente novamente.');
     }

@@ -11,8 +11,8 @@ const styles = {
   active: { backgroundColor: '#082b1b', color: '#00d26a' },
 };
 
-export function StatusBadge({ status, label, onClick }) {
-  return <Chip size="small" label={label} onClick={onClick} clickable={Boolean(onClick)} sx={{
+export function StatusBadge({ status, label, onClick, ...props }) {
+  return <Chip {...props} size="small" label={label} onClick={onClick} clickable={Boolean(onClick)} sx={{
     ...styles[status], height: 22, borderRadius: '999px', fontWeight: 600, letterSpacing: '0.01em',
     '& .MuiChip-label': { px: 1.1 },
     '&.MuiChip-clickable:hover': { filter: 'brightness(1.15)' },

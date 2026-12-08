@@ -77,6 +77,14 @@ function courseInput(PDO $db, array $input): array
         'requirements' => courseText($input, 'requirements', 10000),
     ];
 
+    if (array_key_exists('banking_id', $input)) {
+        $bankingId = courseNumber($input['banking_id']);
+        if ($bankingId === null || !courseRows($db, 'SELECT id FROM banking_settings WHERE id = ?', [$bankingId])) {
+            throw new InvalidArgumentException('Selecione uma conta bancária cadastrada.');
+        }
+        $course['banking_id'] = $bankingId;
+    }
+
     $catalog = array_column(courseRows($db, 'SELECT id FROM graduations WHERE active = TRUE'), 'id');
     $graduation = static function (mixed $value) use ($catalog): int {
         $id = courseNumber($value);

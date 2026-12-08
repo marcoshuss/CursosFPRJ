@@ -6,7 +6,7 @@ import { BankConfiguration } from './banking-ui';
 import { EnrollmentAdmin } from './enrollment-admin-ui';
 import {
   Alert, AppBar, Box, Button, CircularProgress, Container, CssBaseline, Dialog,
-  DialogContent, DialogTitle, Drawer, List, ListItemButton, MenuItem, Paper, Stack,
+  DialogContent, DialogTitle, Drawer, List, ListItemButton, ListItemIcon, MenuItem, Paper, Stack, SvgIcon,
   TextField, ThemeProvider, Toolbar, Typography, createTheme,
 } from '@mui/material';
 
@@ -29,6 +29,14 @@ const labels = {
   athletes: 'Atletas',
   finance: 'Inscrições',
   attendance: 'Presença',
+};
+
+const areaIconPaths = {
+  configuration: 'M4 6h5m4 0h7M4 12h9m4 0h3M4 18h3m4 0h9M9 4v4m4 2v4M7 16v4',
+  courses: 'M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14',
+  athletes: 'M15 20H3v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2Zm6 0v-2a4 4 0 0 0-3-4M12 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm4-3a3 3 0 0 1 0 6',
+  finance: 'M8 5H5v16h14V5h-3M8 3h8v4H8V3Zm0 9h8m-8 4h8',
+  attendance: 'M9 12l2 2 4-4m6 2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
 };
 
 async function api(path, data, csrf) {
@@ -105,7 +113,15 @@ function Dashboard({ session }) {
       } catch (failure) {
         setError(failure.message);
       }
-    }}>{labels[item]}</ListItemButton>)}
+    }}>
+      <ListItemIcon sx={{ minWidth: 32, color: item === area ? 'primary.main' : 'text.secondary' }}>
+        <SvgIcon fontSize="small" sx={{ fill: 'none', stroke: 'currentColor', strokeWidth: 1.75,
+          strokeLinecap: 'round', strokeLinejoin: 'round' }}>
+          <path d={areaIconPaths[item]} />
+        </SvgIcon>
+      </ListItemIcon>
+      {labels[item]}
+    </ListItemButton>)}
   </List>;
 
   return <>
@@ -125,7 +141,7 @@ function Dashboard({ session }) {
         <Stack spacing={2}>
           {error && <Alert severity="error">{error}</Alert>}
           {area === 'courses' ? <Courses csrf={csrf} /> : area === 'athletes' ? <Athletes csrf={csrf} /> :
-            area === 'finance' ? <EnrollmentAdmin /> :
+            area === 'finance' ? <EnrollmentAdmin csrf={csrf} /> :
             area === 'configuration' ? <BankConfiguration csrf={csrf} /> : <>
           <Typography component="h1" variant="h4">Administração</Typography>
           <Paper sx={{ p: 3 }}>

@@ -13,7 +13,7 @@ const date = (value) => value ? value.slice(0, 10).split('-').reverse().join('/'
 const newPriceGroup = () => ({ name: '', amount_cents: '', graduation_ids: [] });
 const newCourse = {
   name: '', region_id: '', starts_on: '', ends_on: '', deadline: '', seats: '',
-  allow_other_regions: false, requirements: '', status: 'draft', price_groups: [newPriceGroup()], periods: [],
+  banking_id: 1, allow_other_regions: false, requirements: '', status: 'draft', price_groups: [newPriceGroup()], periods: [],
 };
 const groupName = (group, index) => group.name.trim() || 'Grupo ' + (index + 1);
 const newPeriod = () => ({ label: '', event_date: '', required: false, activities: [] });
@@ -557,8 +557,11 @@ export function Courses({ csrf }) {
       });
       setCourse(result.course);
       setFile(null);
-      setMessage(status === 'published' ? 'Curso publicado.' : status === 'closed' ? 'Curso encerrado.' : 'Rascunho salvo.');
-      if (status !== 'draft') setTab(3);
+      const updating = status === 'published' && course.status === 'published';
+      setMessage(updating ? 'Alterações salvas.' : {
+        published: 'Curso publicado.', closed: 'Curso encerrado.', draft: 'Rascunho salvo.',
+      }[status]);
+      if (status !== 'draft' && !updating) setTab(3);
       await loadCatalog();
     } catch (failure) {
       setError(failure.message);
@@ -580,23 +583,33 @@ export function Courses({ csrf }) {
     {message && <Alert severity="success">{message}</Alert>}
     {!catalog && !error && <CircularProgress aria-label="Carregando cursos" />}
     {catalog && !course && <>
-      <Stack direction="row" justifyContent="space-between" alignItems="center">
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, py: 1 }}>
         <Typography component="h1" variant="h4">Cursos</Typography>
-        <Button variant="contained" onClick={() => edit(newCourse)}>Novo curso</Button>
-      </Stack>
+        <Button variant="contained" sx={{ flexShrink: 0 }} onClick={() => edit(newCourse)}>Novo curso</Button>
+      </Box>
       {catalog.courses.length === 0 && <Typography color="text.secondary">Nenhum curso cadastrado.</Typography>}
-      {catalog.courses.map((item) => <Paper key={item.id} sx={{ p: 2 }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={1}>
-          <Box>
-            <Typography fontWeight={700}>{item.name || 'Curso sem nome'}</Typography>
-            <Typography color="text.secondary">{[item.region, date(item.starts_on)].filter(Boolean).join(' · ')}</Typography>
-            <Chip label={statusNames[item.status]} size="small" sx={{ mt: 1 }} />
+      {catalog.courses.map((item) => <Paper key={item.id} sx={{
+        p: { xs: 2, sm: 2.5 },
+        display: 'grid',
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) auto' },
+        alignItems: 'center',
+        gap: { xs: 1.5, sm: 3 },
+      }}>
+        <Box>
+          <Typography fontWeight={700}>{item.name || 'Curso sem nome'}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mt: 0.75 }}>
+            <Typography variant="body2" color="text.secondary">
+              {[item.region, date(item.starts_on)].filter(Boolean).join(' · ')}
+            </Typography>
+            <Chip label={statusNames[item.status]} size="small" />
           </Box>
-          <Stack direction="row" alignItems="center">
-            <Button disabled={busy} onClick={() => open(item.id)}>{item.status === 'closed' ? 'Ver' : 'Editar'}</Button>
-            {item.slug && <Button component="a" href={'/cursos/' + item.slug}>Página pública</Button>}
-          </Stack>
-        </Stack>
+        </Box>
+        <Box sx={{
+          display: 'flex', flexWrap: 'wrap', justifyContent: { xs: 'flex-start', sm: 'flex-end' }, gap: 1,
+        }}>
+          <Button disabled={busy} onClick={() => open(item.id)}>{item.status === 'closed' ? 'Ver' : 'Editar'}</Button>
+          {item.slug && <Button component="a" href={'/cursos/' + item.slug}>Página pública</Button>}
+        </Box>
       </Paper>)}
     </>}
     {course && <>
@@ -629,8 +642,15 @@ export function Courses({ csrf }) {
             </Button>}
             {file && <Typography variant="body2">{file.name}</Typography>}
           </>}
-          {tab === 1 && <PriceBoard groups={course.price_groups} grades={catalog.graduations} disabled={disabled}
-            onChange={(groups) => change('price_groups', groups)} />}
+          {tab === 1 && <>
+            <TextField select label="Conta para recebimento do curso" value={course.banking_id}
+              disabled={disabled} onChange={(event) => change('banking_id', event.target.value)}>
+              {catalog.banking_accounts.map((account) =>
+                <MenuItem key={account.id} value={account.id}>{account.label}</MenuItem>)}
+            </TextField>
+            <PriceBoard groups={course.price_groups} grades={catalog.graduations}
+              disabled={disabled} onChange={(groups) => change('price_groups', groups)} />
+          </>}
           {tab === 2 && <>
             <Typography color="text.secondary">
               Para usar locais diferentes no mesmo horário, adicione uma atividade por local dentro do período e selecione as graduações de cada uma.
@@ -656,11 +676,13 @@ export function Courses({ csrf }) {
         </Stack>
         <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ mt: 3 }}>
           {course.status === 'draft' && <Button disabled={busy} variant="outlined" onClick={() => save('draft')}>Salvar rascunho</Button>}
-          {!disabled && tab === 3 && <Button variant="contained" onClick={() => save('published')}>{course.status === 'draft' ? 'Publicar' : 'Salvar alterações'}</Button>}
+          {course.status === 'draft' && tab === 3 && <Button disabled={busy} variant="contained"
+            onClick={() => save('published')}>Publicar</Button>}
+          {course.status === 'published' && <Button disabled={busy} variant="contained"
+            onClick={() => save('published')}>Salvar alterações</Button>}
           {!disabled && course.status === 'published' && tab === 3 && <Button color="error" onClick={() => {
             if (window.confirm('Encerrar este curso? A página pública continuará disponível. Mudanças pendentes no editor serão descartadas.')) save('closed');
           }}>Encerrar curso</Button>}
-          {course.slug && <Button component="a" href={'/cursos/' + course.slug}>Página pública</Button>}
         </Stack>
       </Paper>
     </>}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Pagination, Paper, Stack,
-  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
+  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Pagination, Paper, Stack, SvgIcon,
+  Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { StatusBadge } from './status-ui';
 
@@ -12,14 +12,18 @@ const statusLabels = {
 const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const proofStatusLabels = { under_review: 'Em análise', rejected: 'Recusado', accepted: 'Aceito', superseded: 'Substituído' };
 
-export function EnrollmentAdmin() {
+export function EnrollmentAdmin({ csrf }) {
   const [course, setCourse] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [feedback, setFeedback] = useState(null);
   const [selectedEnrollment, setSelectedEnrollment] = useState(null);
+  const [paymentMenu, setPaymentMenu] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -35,11 +39,39 @@ export function EnrollmentAdmin() {
       .catch((failure) => { if (!controller.signal.aborted) setError(failure.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [course, search, page]);
+  }, [course, search, page, refresh]);
 
-  return <Stack spacing={2} aria-busy={loading}>
+  async function changePayment(item, status) {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const response = await fetch('/api/admin/enrollments/' + item.id + '/payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ payment_status: status, previous_status: item.payment_status }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (response.status === 409) setRefresh((current) => current + 1);
+        throw new Error(data.error || 'Não foi possível atualizar o pagamento.');
+      }
+      setResult((current) => ({
+        ...current,
+        enrollments: current.enrollments.map((row) =>
+          row.id === item.id ? { ...row, payment_status: data.payment_status } : row),
+      }));
+      setFeedback({ severity: 'success', text: 'Pagamento atualizado.' });
+    } catch (failure) {
+      setFeedback({ severity: 'error', text: failure.message });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Stack spacing={2} aria-busy={loading || saving}>
     <Typography component="h1" variant="h4">Inscrições</Typography>
     {error && <Alert severity="error">{error}</Alert>}
+    {feedback && <Alert severity={feedback.severity}>{feedback.text}</Alert>}
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
       <TextField select fullWidth label="Curso" value={course} disabled={!result} onChange={(event) => {
         setCourse(event.target.value);
@@ -60,7 +92,7 @@ export function EnrollmentAdmin() {
         <TableContainer component={Paper}>
           <Table size="small" aria-label="Inscrições do curso">
             <TableHead><TableRow>
-              {['Participante', 'Registro FPRJ', 'Academia', 'Graduação', 'Valor', 'Participação', 'Pagamento', 'Protocolo', 'Inscrição'].map((label) =>
+              {['Participante', 'Registro FPRJ', 'Academia', 'Graduação', 'Valor', 'Participação', 'Pagamento', 'Inscrição'].map((label) =>
                 <TableCell key={label} scope="col">{label}</TableCell>)}
             </TableRow></TableHead>
             <TableBody>{result.enrollments.map((item) => <TableRow key={item.id}>
@@ -70,10 +102,25 @@ export function EnrollmentAdmin() {
               <TableCell>{item.graduation}</TableCell>
               <TableCell>{money.format(Number(item.amount_cents) / 100)}</TableCell>
               <TableCell><StatusBadge status={item.participation_status} label={item.participation_status === 'cancelled' ? 'Cancelada' : 'Ativa'} /></TableCell>
-              <TableCell>{item.payment_status === 'under_review' ?
-                <StatusBadge status="under_review" label="Em análise" onClick={() => setSelectedEnrollment(item)} /> :
-                <StatusBadge status={item.payment_status || 'exempt'} label={item.payment_status ? statusLabels[item.payment_status] || item.payment_status : 'Sem cobrança'} />}</TableCell>
-              <TableCell>{item.charge_reference || '—'}</TableCell>
+              <TableCell>
+                <Stack direction="row" spacing={0.5} alignItems="center">
+                  {item.participation_status !== 'cancelled' &&
+                    ['awaiting_payment', 'under_review', 'confirmed', 'rejected'].includes(item.payment_status) ?
+                    <StatusBadge status={item.payment_status} label={statusLabels[item.payment_status]}
+                      disabled={saving} aria-label={'Alterar pagamento de ' + item.athlete_name + ' — ' + statusLabels[item.payment_status]}
+                      aria-haspopup="menu" aria-expanded={paymentMenu?.item.id === item.id}
+                      onClick={(event) => setPaymentMenu({ item, anchor: event.currentTarget })} /> :
+                    <StatusBadge status={item.payment_status || 'exempt'}
+                      label={statusLabels[item.payment_status] || 'Sem cobrança'} />}
+                  {item.charge_reference && <Tooltip title={Number(item.has_proof) ? 'Ver comprovantes' : 'Sem comprovante'}>
+                    <IconButton size="small" aria-label={'Ver comprovantes de ' + item.athlete_name}
+                      onClick={() => setSelectedEnrollment(item)}
+                      sx={{ width: 22, height: 22, p: 0, flexShrink: 0, color: Number(item.has_proof) ? 'success.main' : 'text.secondary' }}>
+                      <SvgIcon sx={{ fontSize: 16, display: 'block' }}><path d="M6 2h9l5 5v15H4V2h2Zm0 2v16h12V8h-4V4H6Zm2 7h8v2H8v-2Zm0 4h8v2H8v-2Z" /></SvgIcon>
+                    </IconButton>
+                  </Tooltip>}
+                </Stack>
+              </TableCell>
               <TableCell>{new Date(item.created_at.replace(' ', 'T') + 'Z').toLocaleString('pt-BR')}</TableCell>
             </TableRow>)}</TableBody>
           </Table>
@@ -81,6 +128,15 @@ export function EnrollmentAdmin() {
       {result.pages > 1 && <Pagination count={result.pages} page={result.page} onChange={(_, value) => setPage(value)} />}
     </>}
     {!loading && result && !course && <Alert severity="info">Selecione um curso para consultar seus inscritos.</Alert>}
+    <Menu anchorEl={paymentMenu?.anchor} open={Boolean(paymentMenu)} onClose={() => setPaymentMenu(null)}
+      slotProps={{ list: { 'aria-label': 'Alterar situação do pagamento' } }}>
+      {['awaiting_payment', 'confirmed', 'rejected'].map((status) =>
+        <MenuItem key={status} disabled={paymentMenu?.item.payment_status === status} onClick={() => {
+          const { item } = paymentMenu;
+          setPaymentMenu(null);
+          changePayment(item, status);
+        }}>{statusLabels[status]}</MenuItem>)}
+    </Menu>
     {selectedEnrollment && <ProofReviewDialog enrollment={selectedEnrollment} onClose={() => setSelectedEnrollment(null)} />}
   </Stack>;
 }

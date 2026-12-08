@@ -3,11 +3,12 @@ import { Alert, Button, CircularProgress, MenuItem, Paper, Stack, TextField, Typ
 
 const endpoint = '/api/admin/configuration/banking';
 const empty = {
-  beneficiary_name: '', beneficiary_document: '', bank_name: '', bank_code: '', branch: '',
+  label: '', beneficiary_name: '', beneficiary_document: '', bank_name: '', bank_code: '', branch: '',
   account_number: '', account_type: '', pix_key_type: '', pix_key: '', pix_city: '',
 };
 
 export function BankConfiguration({ csrf }) {
+  const [accounts, setAccounts] = useState([]);
   const [banking, setBanking] = useState(empty);
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -19,7 +20,10 @@ export function BankConfiguration({ csrf }) {
     fetch(endpoint, { signal: controller.signal }).then(async (response) => {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Não foi possível carregar a configuração.');
-      if (!controller.signal.aborted) setBanking({ ...empty, ...data.banking });
+      if (!controller.signal.aborted) {
+        setAccounts(data.accounts);
+        setBanking({ ...empty, ...data.accounts[0] });
+      }
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(failure.message);
     }).finally(() => {
@@ -45,8 +49,9 @@ export function BankConfiguration({ csrf }) {
       const response = await fetch(endpoint, { method: 'POST', headers: { 'X-CSRF-Token': csrf }, body });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Não foi possível salvar a configuração.');
-      setBanking({ ...empty, ...result.banking });
-      setMessage('Dados bancários salvos. As novas cobranças usarão esta configuração.');
+      setAccounts(result.accounts);
+      setBanking({ ...empty, ...result.accounts.find((account) => account.id === result.id) });
+      setMessage('Conta salva. Selecione-a na aba Preços do curso.');
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -66,6 +71,17 @@ export function BankConfiguration({ csrf }) {
     {message && <Alert severity="success">{message}</Alert>}
     {busy ? <CircularProgress aria-label="Carregando configuração bancária" /> : <Paper component="form" onSubmit={save} sx={{ p: { xs: 2, sm: 3 } }}>
       <Stack spacing={2}>
+        <TextField select label="Conta cadastrada" value={banking.id ?? ''} disabled={disabled}
+          onChange={(event) => {
+            setBanking({ ...empty, ...accounts.find((account) => account.id === event.target.value) });
+            setError('');
+            setMessage('');
+          }}>
+          <MenuItem value="">Nova conta</MenuItem>
+          {accounts.map((account) => <MenuItem key={account.id} value={account.id}>{account.label}</MenuItem>)}
+        </TextField>
+        <TextField label="Nome da conta" value={banking.label} disabled={disabled} required
+          slotProps={{ htmlInput: { maxLength: 120 } }} onChange={(event) => change('label', event.target.value)} />
         <Typography variant="h6">Beneficiário</Typography>
         <TextField label="Nome do beneficiário" value={banking.beneficiary_name} disabled={disabled}
           slotProps={{ htmlInput: { maxLength: 160 } }} onChange={(event) => change('beneficiary_name', event.target.value)} />

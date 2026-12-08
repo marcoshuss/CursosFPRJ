@@ -254,6 +254,7 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
         throw new InvalidArgumentException('Cadastro federativo não localizado. Confira o identificador ou procure a Federação.');
     }
     $priceGroupName = null;
+    $bankingId = (int) $course['banking_id'];
     foreach ($course['price_groups'] as $index => $group) {
         if (in_array((string) $athlete['graduation_id'], array_map('strval', $group['graduation_ids'] ?? []), true)) {
             $priceGroupName = trim((string) ($group['name'] ?? '')) ?: 'Grupo ' . ($index + 1);
@@ -270,6 +271,7 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
             'amount_cents' => (int) $existingEnrollment['amount_cents'],
             'price_group_name' => $priceGroupName,
             'periods' => [],
+            'banking_id' => $bankingId,
             'payment_methods' => [],
             'already_enrolled' => true,
             'payment_id' => $existingEnrollment['payment_id'] === null ? null : (int) $existingEnrollment['payment_id'],
@@ -298,7 +300,8 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
         'amount_cents' => $price,
         'price_group_name' => $priceGroupName,
         'periods' => $periods,
-        'payment_methods' => $price > 0 ? bankingMethods(bankingSettings($db)) : [],
+        'banking_id' => $bankingId,
+        'payment_methods' => $price > 0 ? bankingMethods(bankingSettings($db, $bankingId)) : [],
     ];
 }
 
@@ -330,7 +333,7 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
                 if (!is_string($paymentMethod) || !in_array($paymentMethod, $options['payment_methods'], true)) {
                     throw new InvalidArgumentException('Selecione uma forma de pagamento disponível.');
                 }
-                $accessToken = createEnrollmentPayment($db, (int) $existing['id'], (int) $existing['amount_cents'], $paymentMethod);
+                $accessToken = createEnrollmentPayment($db, (int) $existing['id'], (int) $existing['amount_cents'], $paymentMethod, $options['banking_id']);
             } elseif ($existingPayment) {
                 $accessToken = issuePaymentAccessToken($db, (int) $existingPayment['id']);
             }
@@ -351,7 +354,7 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
             if (!is_string($paymentMethod) || !in_array($paymentMethod, $options['payment_methods'], true)) {
                 throw new InvalidArgumentException('Selecione uma forma de pagamento disponível.');
             }
-            $accessToken = createEnrollmentPayment($db, $id, (int) $options['amount_cents'], $paymentMethod);
+            $accessToken = createEnrollmentPayment($db, $id, (int) $options['amount_cents'], $paymentMethod, $options['banking_id']);
         }
         $db->commit();
         return ['id' => (string) $id, 'access_token' => $accessToken];
@@ -458,7 +461,8 @@ function adminEnrollmentList(PDO $db, array $admin, array $query): array
     $page = $pages ? min($page, $pages) : 1;
     $enrollments = courseRows($db, 'SELECT e.id, e.registration, e.athlete_name, e.academy, e.region, e.graduation,
         e.participation_status,
-        e.amount_cents, e.created_at, p.charge_reference, p.method, p.payment_status
+        e.amount_cents, e.created_at, p.charge_reference, p.method, p.payment_status,
+        EXISTS (SELECT 1 FROM payment_proofs f WHERE f.payment_id = p.id) AS has_proof
         FROM enrollments e LEFT JOIN enrollment_payment_details p ON p.enrollment_id = e.id
         WHERE ' . $clause . ' ORDER BY e.created_at DESC, e.id DESC LIMIT ' . $perPage . ' OFFSET ' . (($page - 1) * $perPage), $params);
     return ['courses' => $courses, 'enrollments' => $enrollments, 'total' => $total, 'page' => $page, 'pages' => $pages];
