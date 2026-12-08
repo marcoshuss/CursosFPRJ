@@ -1,6 +1,6 @@
-# Cursos FPRJ
+# Ferramentas FPRJ
 
-Aplicação independente para Cursos FPRJ. Inclui acesso administrativo por perfil e região e cadastro de cursos com publicação pública.
+Aplicação PHP/React independente para cursos, inscrições e pagamentos da FPRJ, cadastro compartilhado de atletas e entidades, e pedidos de Kyu e anuidades.
 
 ## Ambiente local
 
@@ -58,12 +58,39 @@ Na página do comprovante da inscrição há um cartão destacado para envio de 
 
 Na página da cobrança, o resumo inicial mostra curso, participante, protocolo e valor. Os botões **Enviar comprovante** e **Seguir para pagamento** abrem seus respectivos painéis; **Cancelar participação** pede confirmação e mantém o registro marcado como cancelado. Participações com pagamento confirmado não podem ser canceladas pelo participante e devem ser tratadas pela organização.
 
-No painel administrativo, a área **Financeiro** permite selecionar um curso e consultar inscrições com participante, registro, academia, graduação, valor, situação do pagamento, protocolo e data. A busca aceita nome, academia ou Registro FPRJ, com paginação e restrição de acesso conforme as regionais permitidas ao administrador. O status **Em análise** abre o histórico de comprovantes em um popup com prévia de PDF e imagens.
+No painel administrativo, a área **Inscrições** permite selecionar um curso e consultar inscrições com participante, registro, academia, graduação, valor, situação do pagamento, protocolo e data. A busca aceita nome, academia ou Registro FPRJ, com paginação e restrição de acesso conforme as delegacias regionais permitidas ao administrador. O status **Em análise** abre o histórico de comprovantes em um popup com prévia de PDF e imagens.
 
 Os comprovantes ficam em um volume Docker privado (`payment_proofs`) e são acessíveis somente pelo link seguro da inscrição. O link usa um token aleatório no fragmento da URL, armazenado no banco apenas como hash, com validade de um ano. Faça backup também do volume `payment_proofs` para preservar os arquivos enviados.
+
+Na programação de cada curso, os campos **Link do Google Maps** e **Link para incorporar mapa** são independentes. Para exibir o mapa dentro da página após a confirmação do pagamento, informe a URL `src` de **Compartilhar → Incorporar mapa**. O link curto de compartilhamento continua disponível em **Como chegar**, mas não é uma URL de incorporação.
+
+## Entidades e pedidos de Kyu
+
+O cadastro de atletas é compartilhado pelos módulos. Em **Entidades**, mantenha a entidade e sua Delegacia Regional; em **Atletas**, marque os responsáveis por instituição. O portal **Pedido de Kyu** valida o responsável e limita a busca de atletas à mesma entidade. As tarifas ficam em **Configuração → Anuidades e Kyus**, com valores por faixa base e exercício anual.
+
+Os pedidos são mantidos para consulta administrativa. A lista administrativa permite filtrar por entidade, Delegacia Regional, ano e mês, abrir o documento e exportar CSV.
+
+## Cópia privada do banco e comprovantes
+
+O banco local contém dados pessoais e registros de comprovantes. A cópia completa é mantida fora deste repositório público. Para importar uma cópia recebida por um canal privado, inicie apenas o banco, pare a aplicação durante a restauração e importe o arquivo SQL compactado:
+
+```sh
+docker compose up -d db
+docker compose stop app
+gunzip -c database-YYYYMMDD.sql.gz | docker compose exec -T db sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"'
+docker compose up --build -d
+```
+
+O arquivo complementar de comprovantes restaura o volume privado. Extraia-o no contêiner `app` depois de iniciar os serviços:
+
+```sh
+docker compose exec -T app tar -C /app/var/private-payments -xzf - < payment-proofs-YYYYMMDD.tar.gz
+```
+
+Uma cópia completa contém informações pessoais e comprovantes bancários; mantenha-a em armazenamento privado e restrinja o acesso.
 
 ## Ponto de retomada
 
 - **Etapa 1 concluída.** Login e saída de administradores, autorização por perfil e região e interface Material UI.
 - **Etapa 2 concluída.** Rascunho, preços por graduação, programação, prévia, PDF, publicação e encerramento de cursos. O fluxo foi homologado pela API e no Chrome.
-- **Cadastro federativo, inscrição e pagamentos.** Importação administrativa do CSV, consulta pública, confirmação com protocolo, dados bancários por cobrança e envio protegido de comprovantes com histórico e status de análise. A conferência administrativa dos comprovantes e a confirmação financeira ainda são etapas futuras.
+- **Cadastro federativo, inscrições, pagamentos e pedidos de Kyu.** Inclui entidades e regionais, responsáveis por instituição, configuração das tarifas, fluxo de pedido de Kyu, comprovantes protegidos, programação e mapas por curso, além de administração e exportação.

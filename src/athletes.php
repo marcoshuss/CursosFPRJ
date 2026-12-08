@@ -2,7 +2,8 @@
 
 declare(strict_types=1);
 
-const ATHLETE_CSV_COLUMNS = ['registro_fprj', 'cpf', 'nome', 'academia', 'regional', 'graduacao', 'telefone', 'email'];
+const ATHLETE_CSV_COLUMNS = ['registro_fprj', 'cpf', 'nome', 'academia', 'regional', 'graduacao', 'telefone', 'email', 'data_nascimento'];
+const ATHLETE_CSV_LEGACY_COLUMNS = ['registro_fprj', 'cpf', 'nome', 'academia', 'regional', 'graduacao', 'telefone', 'email'];
 
 function athleteRegistration(array $data, string $key): string
 {
@@ -17,28 +18,42 @@ function athleteList(PDO $db, array $filters): array
 {
     $region = courseNumber($filters['region'] ?? null);
     $graduation = courseNumber($filters['graduation'] ?? null);
+    $institution = courseNumber($filters['institution'] ?? null);
+    $name = courseText($filters, 'name', 160);
     $page = courseNumber($filters['page'] ?? null) ?? 1;
     $conditions = [];
     $params = [];
     if ($region !== null) {
-        $conditions[] = 'a.region_id = ?';
+        $conditions[] = 'i.region_id = ?';
         $params[] = $region;
     }
     if ($graduation !== null) {
         $conditions[] = 'a.graduation_id = ?';
         $params[] = $graduation;
     }
+    if ($institution !== null) {
+        $conditions[] = 'a.institution_id = ?';
+        $params[] = $institution;
+    }
+    if (strlen($name) >= 2) {
+        $conditions[] = 'a.name LIKE ?';
+        $params[] = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $name) . '%';
+    }
     $where = $conditions ? ' WHERE ' . implode(' AND ', $conditions) : '';
-    $total = (int) courseRows($db, "SELECT COUNT(*) AS total FROM athletes a$where", $params)[0]['total'];
+    $total = (int) courseRows($db, "SELECT COUNT(*) AS total FROM athletes a JOIN institutions i ON i.id = a.institution_id$where", $params)[0]['total'];
     $pageSize = 25;
     $pages = max(1, (int) ceil($total / $pageSize));
     $page = min($page, $pages);
     $offset = ($page - 1) * $pageSize;
     return [
-        'athletes' => courseRows($db, "SELECT a.registration, a.name, a.academy, r.name AS region, g.name AS graduation
-            FROM athletes a JOIN regions r ON r.id = a.region_id JOIN graduations g ON g.id = a.graduation_id
+        'athletes' => courseRows($db, "SELECT a.registration, a.name, i.name AS academy, a.is_institution_responsible,
+            r.name AS region, g.name AS graduation
+            FROM athletes a JOIN institutions i ON i.id = a.institution_id
+            JOIN regions r ON r.id = i.region_id JOIN graduations g ON g.id = a.graduation_id
             $where ORDER BY a.name, a.registration LIMIT $pageSize OFFSET $offset", $params),
         'regions' => courseRows($db, 'SELECT id, name FROM regions ORDER BY name'),
+        'institutions' => courseRows($db, 'SELECT i.id, i.name, i.region_id, r.name AS region FROM institutions i
+            JOIN regions r ON r.id = i.region_id WHERE i.active = TRUE ORDER BY i.name'),
         'graduations' => courseRows($db, 'SELECT id, name FROM graduations WHERE active = TRUE ORDER BY sort_order'),
         'total' => $total,
         'page' => $page,
@@ -48,9 +63,10 @@ function athleteList(PDO $db, array $filters): array
 
 function athleteDetail(PDO $db, string $registration, bool $lock = false): ?array
 {
-    $athlete = courseRows($db, 'SELECT a.registration, a.cpf, a.name, a.academy, a.phone, a.email,
-        a.region_id, a.graduation_id, r.name AS region, g.name AS graduation
-        FROM athletes a JOIN regions r ON r.id = a.region_id JOIN graduations g ON g.id = a.graduation_id
+    $athlete = courseRows($db, 'SELECT a.registration, a.cpf, a.name, i.name AS academy, a.institution_id, a.phone, a.email,
+        a.birth_date, a.is_institution_responsible, i.region_id, a.graduation_id, r.name AS region, g.name AS graduation
+        FROM athletes a JOIN institutions i ON i.id = a.institution_id
+        JOIN regions r ON r.id = i.region_id JOIN graduations g ON g.id = a.graduation_id
         WHERE a.registration = ?' . ($lock ? ' FOR UPDATE' : ''), [$registration])[0] ?? null;
     if ($athlete !== null) {
         $athlete['version'] = hash('sha256', json_encode($athlete, JSON_THROW_ON_ERROR));
@@ -63,19 +79,23 @@ function updateAthlete(PDO $db, string $originalRegistration, array $input): arr
     $registration = athleteRegistration($input, 'registration');
     $cpf = preg_replace('/[. -]/', '', courseText($input, 'cpf', 20));
     $name = courseText($input, 'name', 160);
-    $academy = courseText($input, 'academy', 160);
+    $institutionId = courseNumber($input['institution_id'] ?? null);
     $phone = courseText($input, 'phone', 40);
     $email = courseText($input, 'email', 254);
-    $region = courseNumber($input['region_id'] ?? null);
+    $birthDate = courseText($input, 'birth_date', 10);
+    if ($birthDate !== '' && !validAthleteBirthDate($birthDate)) {
+        throw new InvalidArgumentException('Informe uma data de nascimento válida.');
+    }
+    $responsible = filter_var($input['is_institution_responsible'] ?? false, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
     $grade = courseNumber($input['graduation_id'] ?? null);
     $version = courseText($input, 'version', 64);
-    if (!preg_match('/^[0-9]{11}$/D', $cpf)
-        || $name === '' || $academy === '') {
-        throw new InvalidArgumentException('Confira CPF, nome e academia.');
+    if ($responsible === null || !preg_match('/^[0-9]{11}$/D', $cpf)
+        || $name === '' || !$institutionId) {
+        throw new InvalidArgumentException('Confira CPF, nome e entidade.');
     }
-    if (!$region || !$grade || !courseRows($db, 'SELECT id FROM regions WHERE id = ?', [$region])
-        || !courseRows($db, 'SELECT id FROM graduations WHERE id = ? AND active = TRUE', [$grade])) {
-        throw new InvalidArgumentException('Selecione uma regional e uma graduação cadastradas.');
+    if (!courseRows($db, 'SELECT id FROM institutions WHERE id = ? AND active = TRUE', [$institutionId])
+        || !$grade || !courseRows($db, 'SELECT id FROM graduations WHERE id = ? AND active = TRUE', [$grade])) {
+        throw new InvalidArgumentException('Selecione uma entidade e uma graduação cadastradas.');
     }
     if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
         throw new InvalidArgumentException('Informe um e-mail válido.');
@@ -87,9 +107,14 @@ function updateAthlete(PDO $db, string $originalRegistration, array $input): arr
         if (!$current || !hash_equals($current['version'], $version)) {
             throw new CourseConflict('O cadastro mudou. Feche a ficha e abra novamente antes de editar.');
         }
-        courseChange($db, 'UPDATE athletes SET registration = ?, cpf = ?, name = ?, academy = ?,
-            region_id = ?, graduation_id = ?, phone = ?, email = ? WHERE registration = ?',
-            [$registration, $cpf, $name, $academy, $region, $grade, $phone, $email, $originalRegistration]);
+        if (!courseRows($db, 'SELECT id FROM institutions WHERE id = ? AND active = TRUE FOR UPDATE', [$institutionId])) {
+            throw new InvalidArgumentException('Entidade não encontrada.');
+        }
+        courseChange($db, 'UPDATE athletes SET registration = ?, cpf = ?, name = ?,
+            institution_id = ?, graduation_id = ?, phone = ?, email = ?,
+            is_institution_responsible = ?, birth_date = ? WHERE registration = ?',
+            [$registration, $cpf, $name, $institutionId, $grade, $phone, $email,
+                (int) $responsible, $birthDate ?: null, $originalRegistration]);
         $saved = athleteDetail($db, $registration);
         $db->commit();
         return $saved;
@@ -111,7 +136,8 @@ function athleteCsv(?array $file): array
     try {
         $header = ltrim((string) fgets($stream), "\xEF\xBB\xBF");
         $delimiter = str_contains($header, ';') ? ';' : ',';
-        if (array_map('trim', str_getcsv(trim($header), $delimiter, '"', '')) !== ATHLETE_CSV_COLUMNS) {
+        $columns = array_map('trim', str_getcsv(trim($header), $delimiter, '"', ''));
+        if (!in_array($columns, [ATHLETE_CSV_COLUMNS, ATHLETE_CSV_LEGACY_COLUMNS], true)) {
             throw new InvalidArgumentException('Use as colunas do modelo CSV e salve o arquivo em UTF-8.');
         }
         $rows = [];
@@ -124,8 +150,7 @@ function athleteCsv(?array $file): array
             if (count($rows) >= 20000) {
                 throw new InvalidArgumentException('Divida o arquivo em lotes de até 20.000 atletas.');
             }
-            $rows[$line] = count($values) === count(ATHLETE_CSV_COLUMNS)
-                ? array_combine(ATHLETE_CSV_COLUMNS, $values) : [];
+            $rows[$line] = count($values) === count($columns) ? array_combine($columns, $values) : [];
         }
     } finally {
         fclose($stream);
@@ -140,6 +165,12 @@ function athleteImportPlan(PDO $db, array $rows): array
 {
     $regions = array_column(courseRows($db, 'SELECT id, name FROM regions'), 'id', 'name');
     $grades = array_column(courseRows($db, 'SELECT id, name FROM graduations WHERE active = TRUE'), 'id', 'name');
+    $institutionRows = courseRows($db, 'SELECT name, region_id FROM institutions WHERE active = TRUE');
+    $institutionRegions = [];
+    foreach ($institutionRows as $institutionRow) {
+        $institutionRegions[strtolower(trim($institutionRow['name']))] = (int) $institutionRow['region_id'];
+    }
+    $newInstitutionRegions = [];
     $existing = courseRows($db, 'SELECT registration, cpf FROM athletes');
     $byRegistration = array_column($existing, 'cpf', 'registration');
     $byCpf = array_column($existing, 'registration', 'cpf');
@@ -156,15 +187,27 @@ function athleteImportPlan(PDO $db, array $rows): array
             $grade = $grades[courseText($row, 'graduacao', 80)] ?? null;
             $phone = courseText($row, 'telefone', 40);
             $email = courseText($row, 'email', 254);
+            $birthDate = courseText($row, 'data_nascimento', 10);
             if (!preg_match('/^[0-9]{11}$/D', $cpf)
                 || $name === '' || $academy === '') {
                 throw new InvalidArgumentException('Confira CPF, nome e academia.');
             }
             if (!$region || !$grade) {
-                throw new InvalidArgumentException('A regional ou graduação precisa corresponder ao catálogo.');
+                throw new InvalidArgumentException('A delegacia regional ou graduação precisa corresponder ao catálogo.');
             }
+            $institutionKey = strtolower(trim($academy));
+            if (isset($institutionRegions[$institutionKey]) && $institutionRegions[$institutionKey] !== (int) $region) {
+                throw new InvalidArgumentException('A delegacia regional do atleta diverge da vinculada à entidade.');
+            }
+            if (isset($newInstitutionRegions[$institutionKey]) && $newInstitutionRegions[$institutionKey] !== (int) $region) {
+                throw new InvalidArgumentException('A mesma entidade aparece vinculada a delegacias regionais diferentes no arquivo.');
+            }
+            $newInstitutionRegions[$institutionKey] = (int) $region;
             if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 throw new InvalidArgumentException('E-mail inválido.');
+            }
+            if ($birthDate !== '' && !validAthleteBirthDate($birthDate)) {
+                throw new InvalidArgumentException('Data de nascimento inválida; use AAAA-MM-DD.');
             }
             if (isset($seenRegistration[$registration]) || isset($seenCpf[$cpf])) {
                 throw new InvalidArgumentException('Registro ou CPF repetido no arquivo.');
@@ -178,7 +221,7 @@ function athleteImportPlan(PDO $db, array $rows): array
             $seenRegistration[$registration] = $seenCpf[$cpf] = true;
             $exists = isset($byRegistration[$registration]);
             ++$plan[$exists ? 'updates' : 'new'];
-            $plan['records'][] = [$exists, $registration, $cpf, $name, $academy, $region, $grade, $phone, $email];
+            $plan['records'][] = [$exists, $registration, $cpf, $name, $academy, $region, $grade, $phone, $email, $birthDate];
         } catch (InvalidArgumentException $error) {
             ++$plan['error_count'];
             if (count($plan['errors']) < 50) {
@@ -196,15 +239,18 @@ function applyAthleteImport(PDO $db, array $rows): array
         $plan = athleteImportPlan($db, $rows);
         if ($plan['error_count'] === 0) {
             $insert = $db->prepare('INSERT INTO athletes
-                (registration, cpf, name, academy, region_id, graduation_id, phone, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-            $update = $db->prepare('UPDATE athletes SET name = ?, academy = ?, region_id = ?, graduation_id = ?, phone = ?, email = ?
+                (registration, cpf, name, institution_id, graduation_id, phone, email, birth_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+            $update = $db->prepare('UPDATE athletes SET name = ?, institution_id = ?, graduation_id = ?,
+                phone = ?, email = ?, birth_date = COALESCE(?, birth_date)
                 WHERE registration = ? AND cpf = ?');
-            foreach ($plan['records'] as [$exists, $registration, $cpf, $name, $academy, $region, $grade, $phone, $email]) {
-                $details = [$name, $academy, $region, $grade, $phone, $email];
+            foreach ($plan['records'] as [$exists, $registration, $cpf, $name, $academy, $region, $grade, $phone, $email, $birthDate]) {
+                $institutionId = institutionEnsure($db, $academy, (int) $region);
+                $details = [$name, $institutionId, $grade, $phone, $email];
                 if ($exists) {
-                    $update->execute([...$details, $registration, $cpf]);
+                    $update->execute([...$details, $birthDate ?: null, $registration, $cpf]);
                 } else {
-                    $insert->execute([$registration, $cpf, ...$details]);
+                    $insert->execute([$registration, $cpf, ...$details, $birthDate ?: null]);
                 }
             }
         }
@@ -217,6 +263,13 @@ function applyAthleteImport(PDO $db, array $rows): array
         }
         throw $error;
     }
+}
+
+function validAthleteBirthDate(string $date): bool
+{
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+    return $parsed !== false && $parsed->format('Y-m-d') === $date
+        && $parsed <= new DateTimeImmutable('today');
 }
 
 function enrollmentOpen(array $course): bool
@@ -246,9 +299,10 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
         throw new InvalidArgumentException($kind === 'registration'
             ? 'Informe o Registro FPRJ com exatamente 5 dígitos numéricos.' : 'Confira o CPF informado.');
     }
-    $athlete = courseRows($db, "SELECT a.registration, a.name, a.academy, a.region_id, a.graduation_id,
+    $athlete = courseRows($db, "SELECT a.registration, a.name, i.name AS academy, i.region_id, a.graduation_id,
         a.email <> '' AS has_email, a.phone <> '' AS has_phone, r.name AS region, g.name AS graduation
-        FROM athletes a JOIN regions r ON r.id = a.region_id JOIN graduations g ON g.id = a.graduation_id
+        FROM athletes a JOIN institutions i ON i.id = a.institution_id
+        JOIN regions r ON r.id = i.region_id JOIN graduations g ON g.id = a.graduation_id
         WHERE $column = ?", [$value])[0] ?? null;
     if (!$athlete) {
         throw new InvalidArgumentException('Cadastro federativo não localizado. Confira o identificador ou procure a Federação.');
@@ -284,7 +338,7 @@ function enrollmentOptions(PDO $db, array $course, string $kind, string $identif
     $prices = array_column($course['prices'], 'amount_cents', 'graduation_id');
     $price = $prices[$athlete['graduation_id']] ?? null;
     if ($price === null || (!$course['allow_other_regions'] && (int) $athlete['region_id'] !== (int) $course['region_id'])) {
-        throw new InvalidArgumentException('Seu cadastro federativo não atende aos critérios de graduação ou regional deste curso.');
+        throw new InvalidArgumentException('Seu cadastro federativo não atende aos critérios de graduação ou delegacia regional deste curso.');
     }
     $periods = [];
     foreach ($course['periods'] as $period) {
@@ -345,9 +399,14 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
             throw new CourseConflict('Os dados da inscrição mudaram. Consulte o cadastro novamente.');
         }
         $athlete = $options['athlete'];
-        courseChange($db, 'INSERT INTO enrollments (course_id, registration, athlete_name, academy, region, graduation, amount_cents)
+        $athleteRegion = courseRows($db, 'SELECT i.region_id FROM athletes a
+            JOIN institutions i ON i.id = a.institution_id WHERE a.registration = ?', [$registration])[0] ?? null;
+        if (!$athleteRegion) {
+            throw new CourseConflict('A delegacia regional da entidade não está mais disponível. Consulte o cadastro novamente.');
+        }
+        courseChange($db, 'INSERT INTO enrollments (course_id, registration, athlete_name, academy, region_id, graduation, amount_cents)
             VALUES (?, ?, ?, ?, ?, ?, ?)', [$row['id'], $registration, $athlete['name'], $athlete['academy'],
-            $athlete['region'], $athlete['graduation'], $options['amount_cents']]);
+            (int) $athleteRegion['region_id'], $athlete['graduation'], $options['amount_cents']]);
         $id = (int) $db->lastInsertId();
         $accessToken = null;
         if ($options['amount_cents'] > 0) {
@@ -366,7 +425,7 @@ function confirmEnrollment(PDO $db, string $slug, string $registration, string $
 
 function enrollmentReceipt(PDO $db, string $slug, string $id): ?array
 {
-    $receipt = courseRows($db, 'SELECT e.id, e.athlete_name, e.academy, e.graduation, e.amount_cents,
+    $receipt = courseRows($db, 'SELECT e.id, e.course_id, e.athlete_name, e.academy, e.graduation, e.amount_cents,
         e.participation_status, c.name AS course_name
         FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.slug = ? AND e.id = ?', [$slug, $id])[0] ?? null;
     if (!$receipt) {
@@ -380,6 +439,7 @@ function enrollmentReceipt(PDO $db, string $slug, string $id): ?array
         $payment['proofs'] = paymentProofHistory($db, $paymentId);
         unset($payment['id']);
     }
+    $receipt['course'] = courseDetail($db, $slug, true);
     $receipt['payment'] = $payment;
     return $receipt;
 }
@@ -459,11 +519,12 @@ function adminEnrollmentList(PDO $db, array $admin, array $query): array
     $perPage = 25;
     $pages = (int) ceil($total / $perPage);
     $page = $pages ? min($page, $pages) : 1;
-    $enrollments = courseRows($db, 'SELECT e.id, e.registration, e.athlete_name, e.academy, e.region, e.graduation,
+    $enrollments = courseRows($db, 'SELECT e.id, e.registration, e.athlete_name, e.academy, r.name AS region, e.graduation,
         e.participation_status,
         e.amount_cents, e.created_at, p.charge_reference, p.method, p.payment_status,
         EXISTS (SELECT 1 FROM payment_proofs f WHERE f.payment_id = p.id) AS has_proof
-        FROM enrollments e LEFT JOIN enrollment_payment_details p ON p.enrollment_id = e.id
+        FROM enrollments e JOIN regions r ON r.id = e.region_id
+        LEFT JOIN enrollment_payment_details p ON p.enrollment_id = e.id
         WHERE ' . $clause . ' ORDER BY e.created_at DESC, e.id DESC LIMIT ' . $perPage . ' OFFSET ' . (($page - 1) * $perPage), $params);
     return ['courses' => $courses, 'enrollments' => $enrollments, 'total' => $total, 'page' => $page, 'pages' => $pages];
 }

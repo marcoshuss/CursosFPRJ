@@ -64,7 +64,7 @@ function courseInput(PDO $db, array $input): array
 {
     $region = courseNumber($input['region_id'] ?? null);
     if ($region && !courseRows($db, 'SELECT id FROM regions WHERE id = ?', [$region])) {
-        throw new InvalidArgumentException('Selecione uma região cadastrada.');
+        throw new InvalidArgumentException('Selecione uma delegacia regional cadastrada.');
     }
     $course = [
         'name' => courseText($input, 'name', 160),
@@ -152,11 +152,24 @@ function courseInput(PDO $db, array $input): array
                 || !preg_match('~^https://(?:maps\.app\.goo\.gl/|goo\.gl/maps/|maps\.google\.com(?:\.br)?[/?]|(?:www\.)?google\.com(?:\.br)?/maps(?:[/?]|$))~i', $mapsUrl))) {
                 throw new InvalidArgumentException('Informe um link HTTPS válido do Google Maps.');
             }
+            $mapsEmbedUrl = courseText($activity, 'maps_embed_url', 2048);
+            if ($mapsEmbedUrl !== '') {
+                $embedParts = parse_url($mapsEmbedUrl);
+                $validEmbedHost = in_array(strtolower($embedParts['host'] ?? ''), ['www.google.com', 'maps.google.com'], true);
+                $validEmbedPath = preg_match('~^/maps/embed(?:/v1/(?:place|view|directions|streetview|search))?$~D', $embedParts['path'] ?? '') === 1
+                    || (($embedParts['path'] ?? '') === '/maps' && str_contains($embedParts['query'] ?? '', 'output=embed'));
+                if (!filter_var($mapsEmbedUrl, FILTER_VALIDATE_URL) || strtolower($embedParts['scheme'] ?? '') !== 'https'
+                    || !$validEmbedHost || !$validEmbedPath || isset($embedParts['user']) || isset($embedParts['pass'])
+                    || (isset($embedParts['port']) && (int) $embedParts['port'] !== 443)) {
+                    throw new InvalidArgumentException('Use o endereço HTTPS de incorporação do Google Maps gerado em Compartilhar → Incorporar mapa.');
+                }
+            }
             $activities[] = [
                 'title' => courseText($activity, 'title', 160),
                 'instructor' => courseText($activity, 'instructor', 120),
                 'location' => courseText($activity, 'location', 160),
                 'maps_url' => $mapsUrl === '' ? null : $mapsUrl,
+                'maps_embed_url' => $mapsEmbedUrl === '' ? null : $mapsEmbedUrl,
                 'starts_at' => courseDate($activity, 'starts_at', 'H:i'),
                 'ends_at' => courseDate($activity, 'ends_at', 'H:i'),
                 'graduation_ids' => array_values(array_unique(array_map($graduation, courseList($activity, 'graduation_ids', 100)))),
@@ -177,7 +190,7 @@ function validatePublication(array $course, array $prices, array $periods, bool 
     if (!$course['name'] || !$course['region_id'] || !$course['starts_on'] || !$course['ends_on']
         || !$course['deadline'] || $course['ends_on'] < $course['starts_on']
         || substr($course['deadline'], 0, 10) > $course['starts_on']) {
-        throw new InvalidArgumentException('Informe nome, região e datas válidas. O prazo deve terminar até o dia de início do curso.');
+        throw new InvalidArgumentException('Informe nome, delegacia regional e datas válidas. O prazo deve terminar até o dia de início do curso.');
     }
     $now = new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo'));
     if ($first && $course['deadline'] <= $now->format('Y-m-d\TH:i')) {
@@ -298,9 +311,9 @@ function saveCourse(PDO $db, ?int $id, array $input, ?string $pdf): array
                     courseChange($db, 'INSERT INTO course_locations (course_id, name) VALUES (?, ?)', [$id, $location]);
                     $locations[$location] = $db->lastInsertId();
                 }
-                courseChange($db, 'INSERT INTO course_activities (period_id, location_id, title, instructor, starts_at, ends_at, maps_url)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)', [$periodId, $locations[$location] ?? null, $activity['title'],
-                    $activity['instructor'], $activity['starts_at'], $activity['ends_at'], $activity['maps_url']]);
+                courseChange($db, 'INSERT INTO course_activities (period_id, location_id, title, instructor, starts_at, ends_at, maps_url, maps_embed_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [$periodId, $locations[$location] ?? null, $activity['title'],
+                    $activity['instructor'], $activity['starts_at'], $activity['ends_at'], $activity['maps_url'], $activity['maps_embed_url']]);
                 $activityId = $db->lastInsertId();
                 foreach ($activity['graduation_ids'] as $grade) {
                     courseChange($db, 'INSERT INTO course_activity_graduations VALUES (?, ?)', [$activityId, $grade]);
@@ -347,7 +360,7 @@ function courseDetail(PDO $db, int|string $identifier, bool $public = false): ?a
     }
     $course['periods'] = courseRows($db, 'SELECT id, label, event_date, required FROM course_periods
         WHERE course_id = ? ORDER BY event_date, id', [$id]);
-    $activities = courseRows($db, 'SELECT a.id, a.period_id, a.title, a.instructor, l.name AS location, a.maps_url,
+    $activities = courseRows($db, 'SELECT a.id, a.period_id, a.title, a.instructor, l.name AS location, a.maps_url, a.maps_embed_url,
         LEFT(a.starts_at, 5) AS starts_at, LEFT(a.ends_at, 5) AS ends_at
         FROM course_activities a JOIN course_periods p ON p.id = a.period_id
         LEFT JOIN course_locations l ON l.id = a.location_id WHERE p.course_id = ? ORDER BY a.starts_at, a.id', [$id]);

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Pagination, Paper, Stack, Table, TableBody,
+  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Pagination, Paper, Stack, Switch, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
+  Tooltip,
 } from '@mui/material';
 
 const endpoint = '/api/admin/athletes';
@@ -22,6 +23,8 @@ export function Athletes({ csrf }) {
 function AthleteList({ csrf }) {
   const [region, setRegion] = useState('');
   const [graduation, setGraduation] = useState('');
+  const [institution, setInstitution] = useState('');
+  const [name, setName] = useState('');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -31,7 +34,7 @@ function AthleteList({ csrf }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ region, graduation, page });
+    const query = new URLSearchParams({ region, graduation, institution, page, name });
     setLoading(true);
     setError('');
     fetch(endpoint + '?' + query, { signal: controller.signal })
@@ -47,11 +50,15 @@ function AthleteList({ csrf }) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [region, graduation, page, refresh]);
+  }, [region, graduation, institution, page, name, refresh]);
 
   return <Stack spacing={2} aria-busy={loading}>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-      <TextField select fullWidth label="Regional" value={region} disabled={!result} onChange={(event) => {
+      <TextField fullWidth label="Buscar atleta por nome" value={name} disabled={!result} onChange={(event) => {
+        setName(event.target.value);
+        setPage(1);
+      }} helperText="Digite ao menos 2 letras do nome." />
+      <TextField select fullWidth label="Delegacia Regional" value={region} disabled={!result} onChange={(event) => {
         setRegion(event.target.value);
         setPage(1);
       }}>
@@ -65,6 +72,13 @@ function AthleteList({ csrf }) {
         <MenuItem value="">Todas as graduações</MenuItem>
         {result?.graduations.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
       </TextField>
+      <TextField select fullWidth label="Academia" value={institution} disabled={!result} onChange={(event) => {
+        setInstitution(event.target.value);
+        setPage(1);
+      }}>
+        <MenuItem value="">Todas as academias</MenuItem>
+        {result?.institutions.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
+      </TextField>
     </Stack>
     {error && <Alert severity="error">{error}</Alert>}
     {loading && <Typography role="status">Carregando atletas…</Typography>}
@@ -74,13 +88,20 @@ function AthleteList({ csrf }) {
         <TableContainer component={Paper}>
           <Table size="small" aria-label="Atletas cadastrados">
             <TableHead><TableRow>
-              {['Registro FPRJ', 'Nome', 'Academia', 'Regional', 'Graduação', 'Ações'].map((label) =>
+              {['Registro FPRJ', 'Nome', 'Academia', 'Delegacia Regional', 'Graduação', 'Ações'].map((label) =>
                 <TableCell key={label} scope="col">{label}</TableCell>)}
             </TableRow></TableHead>
             <TableBody>
               {result.athletes.map((athlete) => <TableRow key={athlete.registration}>
                 <TableCell>{athlete.registration}</TableCell>
-                <TableCell component="th" scope="row">{athlete.name}</TableCell>
+                <TableCell component="th" scope="row">
+                  <Stack direction="row" spacing={0.75} alignItems="center">
+                    <span>{athlete.name}</span>
+                    {Number(athlete.is_institution_responsible) === 1 && <Tooltip title="Responsável pela instituição">
+                      <span role="img" aria-label="Responsável pela instituição" style={{ lineHeight: 1 }}>🏆</span>
+                    </Tooltip>}
+                  </Stack>
+                </TableCell>
                 <TableCell>{athlete.academy}</TableCell>
                 <TableCell>{athlete.region}</TableCell>
                 <TableCell>{athlete.graduation}</TableCell>
@@ -94,13 +115,13 @@ function AthleteList({ csrf }) {
         getItemAriaLabel={(type, number) => type === 'page' ? 'Página ' + number : type === 'next' ? 'Próxima página' : 'Página anterior'}
         onChange={(_, number) => setPage(number)} />}
     </>}
-    {selected && <AthleteDetails registration={selected} csrf={csrf} regions={result.regions} graduations={result.graduations}
+    {selected && <AthleteDetails registration={selected} csrf={csrf} institutions={result.institutions} graduations={result.graduations}
       onSaved={() => { setSelected(null); setRefresh((value) => value + 1); }}
       onClose={() => setSelected(null)} />}
   </Stack>;
 }
 
-function AthleteDetails({ registration, csrf, regions, graduations, onSaved, onClose }) {
+function AthleteDetails({ registration, csrf, institutions, graduations, onSaved, onClose }) {
   const [athlete, setAthlete] = useState(null);
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -121,24 +142,38 @@ function AthleteDetails({ registration, csrf, regions, graduations, onSaved, onC
     return () => controller.abort();
   }, [registration]);
 
-  async function save(event) {
-    event.preventDefault();
+  async function saveValues(values, closeAfterSave = true) {
     setSaving(true);
     setError('');
     try {
       const query = new URLSearchParams({ registration });
       const response = await fetch(endpoint + '?' + query, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify(draft),
+        body: JSON.stringify(values),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      onSaved();
+      if (closeAfterSave) onSaved();
+      else setAthlete(data.athlete);
     } catch (failure) {
       setError(failure.message);
     } finally {
       setSaving(false);
     }
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    await saveValues(draft);
+  }
+
+  function toggleResponsible(event) {
+    const updated = { ...(draft ?? athlete), is_institution_responsible: event.target.checked };
+    if (draft) {
+      setDraft(updated);
+      return;
+    }
+    void saveValues(updated, false);
   }
 
   function change(key, value) {
@@ -147,29 +182,43 @@ function AthleteDetails({ registration, csrf, regions, graduations, onSaved, onC
 
   const fields = athlete && [
     ['Registro FPRJ', athlete.registration], ['CPF', athlete.cpf.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')],
-    ['Academia', athlete.academy], ['Regional', athlete.region],
+    ['Academia', athlete.academy], ['Delegacia Regional', athlete.region],
     ['Graduação', athlete.graduation], ['Telefone', athlete.phone], ['E-mail', athlete.email],
+    ['Data de nascimento', athlete.birth_date],
+    ['Responsável pela instituição', athlete.is_institution_responsible ? 'Sim' : 'Não'],
   ];
 
   return <Dialog open onClose={saving ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="athlete-detail-title">
-    <DialogTitle id="athlete-detail-title">{draft ? 'Editar atleta' : athlete?.name ?? 'Dados do atleta'}</DialogTitle>
+    <DialogTitle id="athlete-detail-title" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
+      <span>{draft ? 'Editar atleta' : athlete?.name ?? 'Dados do atleta'}</span>
+      {athlete && <FormControlLabel sx={{ mr: 0, whiteSpace: 'nowrap' }}
+        control={<Switch checked={((draft ?? athlete).is_institution_responsible === true || Number((draft ?? athlete).is_institution_responsible) === 1)}
+          disabled={saving} onChange={toggleResponsible} size="small" />}
+        label="Responsável" />}
+    </DialogTitle>
     <DialogContent dividers>
       {error && <Alert severity="error">{error}</Alert>}
       {!athlete && !error && <Typography role="status">Carregando dados…</Typography>}
       {draft && <Stack component="form" id="athlete-edit-form" spacing={2} onSubmit={save} sx={{ pt: 1 }}>
         {[
           ['name', 'Nome', 160], ['registration', 'Registro FPRJ', 5], ['cpf', 'CPF', 20],
-          ['academy', 'Academia', 160], ['phone', 'Telefone', 40, 'tel'], ['email', 'E-mail', 254, 'email'],
-        ].map(([key, label, maxLength, type]) => <TextField key={key} label={label} type={type} value={draft[key]}
-          required={key !== 'phone' && key !== 'email'} disabled={saving}
+          ['phone', 'Telefone', 40, 'tel'], ['email', 'E-mail', 254, 'email'],
+          ['birth_date', 'Data de nascimento', 10, 'date'],
+        ].map(([key, label, maxLength, type]) => <TextField key={key} label={label} type={type} value={draft[key] ?? ''}
+          required={!['phone', 'email', 'birth_date'].includes(key)} disabled={saving}
           helperText={key === 'registration' ? 'Informe 5 dígitos numéricos.' : undefined}
           slotProps={{ htmlInput: { maxLength, inputMode: ['cpf', 'registration'].includes(key) ? 'numeric' : undefined,
             pattern: key === 'registration' ? '[0-9]{5}' : undefined } }}
           onChange={(event) => change(key, event.target.value)} />)}
-        <TextField select required label="Regional" value={String(draft.region_id)} disabled={saving}
-          onChange={(event) => change('region_id', event.target.value)}>
-          {regions.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
+        <TextField select required label="Entidade" value={String(draft.institution_id)} disabled={saving}
+          onChange={(event) => {
+            const institution = institutions.find((item) => String(item.id) === event.target.value);
+            setDraft((current) => ({ ...current, institution_id: event.target.value,
+              academy: institution?.name ?? '', region: institution?.region ?? '' }));
+          }}>
+          {institutions.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
         </TextField>
+        <TextField label="Delegacia Regional da entidade" value={draft.region} disabled />
         <TextField select required label="Graduação" value={String(draft.graduation_id)} disabled={saving}
           onChange={(event) => change('graduation_id', event.target.value)}>
           {graduations.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
@@ -230,7 +279,7 @@ function AthleteImport({ csrf }) {
     <Typography component="h2" variant="h6">Importação do cadastro federativo</Typography>
     <Paper sx={{ p: 3 }}>
       <Stack spacing={2}>
-        <Typography>Importe um CSV em UTF-8. Use os nomes da regional e da graduação conforme cadastrados no sistema e informe o Registro FPRJ com 5 dígitos. Preserve os zeros iniciais de CPF e registro.</Typography>
+        <Typography>Importe um CSV em UTF-8. Use os nomes da delegacia regional e da graduação conforme cadastrados no sistema e informe o Registro FPRJ com 5 dígitos. Preserve os zeros iniciais de CPF e registro. A data de nascimento é opcional e deve usar o formato AAAA-MM-DD.</Typography>
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
           <Button component="a" variant="outlined" href={endpoint + '/template'}>Baixar modelo CSV</Button>
           <Button component="label" variant="outlined" disabled={busy} sx={{ position: 'relative' }}>

@@ -17,7 +17,7 @@ const newCourse = {
 };
 const groupName = (group, index) => group.name.trim() || 'Grupo ' + (index + 1);
 const newPeriod = () => ({ label: '', event_date: '', required: false, activities: [] });
-const newActivity = () => ({ title: '', instructor: '', location: '', maps_url: '', starts_at: '', ends_at: '', graduation_ids: [] });
+const newActivity = () => ({ title: '', instructor: '', location: '', maps_url: '', maps_embed_url: '', starts_at: '', ends_at: '', graduation_ids: [] });
 const replaceAt = (rows, index, row) => rows.map((old, position) => position === index ? row : old);
 const removeAt = (rows, index) => rows.filter((_, position) => position !== index);
 
@@ -45,7 +45,7 @@ function CourseSummary({ course, programUrl, grades = course.prices, showHeader 
     </Box>}
     <CourseDates course={course} />
     <Typography>{course.seats ? `${course.seats} vagas` : 'Sem limite de vagas definido'}</Typography>
-    <Typography>{course.allow_other_regions ? 'Aceita atletas de outras regiões.' : 'Inscrição restrita à região responsável.'}</Typography>
+    <Typography>{course.allow_other_regions ? 'Aceita atletas de outras delegacias regionais.' : 'Inscrição restrita à delegacia regional responsável.'}</Typography>
     {course.requirements && <Typography sx={{ whiteSpace: 'pre-wrap' }}>{course.requirements}</Typography>}
     {programUrl && <Button component="a" href={programUrl} variant="outlined" sx={{ alignSelf: 'start' }}>Baixar programa em PDF</Button>}
     <Typography component="h2" variant="h6">Preços por grupo</Typography>
@@ -64,7 +64,7 @@ function CourseSummary({ course, programUrl, grades = course.prices, showHeader 
   </Stack>;
 }
 
-function CourseSchedule({ periods }) {
+function CourseSchedule({ periods, showEmbeddedMaps = false }) {
   return <Stack spacing={2}>
     <Typography component="h2" variant="h6">Programação</Typography>
     {periods.map((period, index) => <Box key={period.id ?? index}>
@@ -75,6 +75,10 @@ function CourseSchedule({ periods }) {
         <Typography variant="body2">{[activity.location, activity.instructor].filter(Boolean).join(' · ')}</Typography>
         {/^https:\/\/(?:maps\.app\.goo\.gl\/|goo\.gl\/maps\/|maps\.google\.com(?:\.br)?[/?]|(?:www\.)?google\.com(?:\.br)?\/maps(?:[/?]|$))/i.test(activity.maps_url) &&
           <Button component="a" href={activity.maps_url} target="_blank" rel="noopener noreferrer" size="small">Como chegar</Button>}
+        {showEmbeddedMaps && activity.maps_embed_url && <Box component="iframe" title={`Mapa de ${activity.location || activity.title}`}
+          src={activity.maps_embed_url} loading="lazy" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"
+          sx={{ display: 'block', width: '100%', height: { xs: 230, sm: 320 }, border: 1, borderColor: 'divider',
+            borderRadius: 2, mt: 1.5, bgcolor: 'action.hover' }} />}
         <Typography variant="body2">{activity.graduations?.map((grade) => grade.name).join(', ') || 'Todas as graduações elegíveis'}</Typography>
       </Box>)}
     </Box>)}
@@ -101,12 +105,13 @@ export function PublicCourse() {
 
   const course = data?.course;
   const receipt = data?.receipt;
-  return <Container component="main" maxWidth={enrollmentPage ? 'sm' : 'md'} sx={{ py: 5 }}>
+  return <Container component="main" maxWidth={enrollmentPage ? 'sm' : 'md'} sx={{ width: '100%', minWidth: 0, boxSizing: 'border-box',
+    py: { xs: 2.5, sm: 5 }, px: { xs: 2, sm: 3 } }}>
     <Typography color="primary" fontWeight={700} sx={{ mb: 2 }}>Cursos FPRJ</Typography>
     {enrollmentPage && <Button href={coursePath} sx={{ mb: 2 }}>Voltar ao curso</Button>}
     {error && <Alert severity="error">{error}</Alert>}
     {!error && !data && <CircularProgress aria-label="Carregando página" />}
-    {data && <Paper sx={{ p: { xs: 3, md: 5 } }}>
+    {data && <Paper sx={{ width: '100%', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box', p: { xs: 2.5, sm: 3, md: 5 } }}>
       {receiptPage ? <EnrollmentReceipt receipt={receipt} slug={slug} csrf={data.csrf}
         accessToken={paymentAccessToken || data.access_token || ''} /> : enrollmentPage ? <Stack spacing={2}>
         <Typography component="h1" variant="h4">Inscrição</Typography>
@@ -203,12 +208,21 @@ function EnrollmentReceipt({ receipt, slug, csrf, accessToken }) {
   return <Stack spacing={2}>
     <Typography component="h1" variant="h4">Comprovante da inscrição</Typography>
     <Alert severity="success">Inscrição registrada. Protocolo {receipt.id}.</Alert>
-    <Typography fontWeight={700}>{receipt.course_name}</Typography>
-    <Typography>{receipt.athlete_name} · {receipt.academy} · {receipt.graduation}</Typography>
-    <Typography variant="h6">Valor: {Number(receipt.amount_cents) === 0 ? 'Gratuito' : currency.format(receipt.amount_cents / 100)}</Typography>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) auto' },
+      alignItems: 'center', gap: 1.5, py: 2, borderBottom: 1, borderColor: 'divider' }}>
+      <Box sx={{ minWidth: 0 }}>
+        <Typography component="h2" variant="h6">{receipt.course_name}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          {receipt.athlete_name} · {receipt.academy} · {receipt.graduation}
+        </Typography>
+      </Box>
+      <Typography variant="h6" sx={{ whiteSpace: { sm: 'nowrap' } }}>
+        Valor: {Number(receipt.amount_cents) === 0 ? 'Gratuito' : currency.format(receipt.amount_cents / 100)}
+      </Typography>
+    </Box>
     {cancelled && <Alert severity="warning">Sua participação foi cancelada.</Alert>}
     {Number(receipt.amount_cents) === 0 ? <Alert severity="info">Esta inscrição não exige pagamento.</Alert> : payment ? <>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+      {paymentStatus !== 'confirmed' && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
         <Button variant="contained" size="large" disabled={cancelled} onClick={() => setPanel(panel === 'proof' ? '' : 'proof')}>
           Enviar comprovante
         </Button>
@@ -218,11 +232,21 @@ function EnrollmentReceipt({ receipt, slug, csrf, accessToken }) {
         <Button variant="text" color="error" size="large" disabled={!canCancel} onClick={() => { setCancelError(''); setCancelOpen(true); }}>
           Cancelar participação
         </Button>
-      </Stack>
+      </Stack>}
       <StatusBadge status={paymentStatus} label={paymentStatus === 'under_review' ? 'Em análise' : ({
         awaiting_payment: 'Aguardando pagamento', confirmed: 'Confirmado', rejected: 'Recusado',
         exempt: 'Isento', cancelled: 'Cancelado',
       })[paymentStatus] || paymentStatus} />
+      {paymentStatus === 'confirmed' && <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 } }}>
+        <Stack spacing={2}>
+          <Typography component="h2" variant="h6">Informações importantes do curso</Typography>
+          {receipt.course ? <>
+            <CourseDates course={receipt.course} />
+            {receipt.course.periods?.length ? <CourseSchedule periods={receipt.course.periods} showEmbeddedMaps />
+              : <Alert severity="info">A programação detalhada ainda não foi cadastrada.</Alert>}
+          </> : <Alert severity="warning">Não foi possível carregar a programação atual do curso.</Alert>}
+        </Stack>
+      </Paper>}
       {paymentStatus === 'rejected' && <Alert severity="error">O comprovante foi recusado. Abra o envio para consultar o motivo e enviar outro.</Alert>}
       {panel === 'payment' && <Stack spacing={2}>
       <Alert severity="info">Cobrança {payment.charge_reference} · Forma escolhida: {payment.method === 'pix' ? 'PIX' : 'Transferência bancária'}</Alert>
@@ -503,10 +527,35 @@ export function Courses({ csrf }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copiedCourse, setCopiedCourse] = useState(null);
   const endpoint = '/api/admin/courses';
 
   async function loadCatalog() {
     setCatalog(await request(endpoint));
+  }
+
+  async function copyCourseLink(item) {
+    const url = new URL('/cursos/' + item.slug, location.origin).href;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const field = document.createElement('textarea');
+        field.value = url;
+        field.setAttribute('readonly', '');
+        field.style.position = 'fixed';
+        field.style.opacity = '0';
+        document.body.appendChild(field);
+        field.select();
+        const copied = document.execCommand('copy');
+        field.remove();
+        if (!copied) throw new Error('copy failed');
+      }
+      setCopiedCourse(item.id);
+      window.setTimeout(() => setCopiedCourse((current) => current === item.id ? null : current), 2000);
+    } catch {
+      setError('Não foi possível copiar o link.');
+    }
   }
   useEffect(() => {
     loadCatalog().catch((failure) => setError(failure.message));
@@ -608,7 +657,10 @@ export function Courses({ csrf }) {
           display: 'flex', flexWrap: 'wrap', justifyContent: { xs: 'flex-start', sm: 'flex-end' }, gap: 1,
         }}>
           <Button disabled={busy} onClick={() => open(item.id)}>{item.status === 'closed' ? 'Ver' : 'Editar'}</Button>
-          {item.slug && <Button component="a" href={'/cursos/' + item.slug}>Página pública</Button>}
+          {item.slug && <>
+            <Button onClick={() => copyCourseLink(item)}>{copiedCourse === item.id ? 'Link copiado' : 'Copiar link'}</Button>
+            <Button component="a" href={'/cursos/' + item.slug}>Página pública</Button>
+          </>}
         </Box>
       </Paper>)}
     </>}
@@ -623,7 +675,7 @@ export function Courses({ csrf }) {
         <Stack role="tabpanel" aria-labelledby={'course-tab-' + tab} id="course-editor-panel" spacing={2}>
           {tab === 0 && <>
             {field('name', 'Nome do curso', { disabled })}
-            {field('region_id', 'Região responsável', { disabled, select: true, children: [
+            {field('region_id', 'Delegacia Regional responsável', { disabled, select: true, children: [
               <MenuItem key="" value="">Selecione</MenuItem>,
               ...catalog.regions.map((item) => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>),
             ] })}
@@ -770,6 +822,10 @@ function PeriodEditor({ period, grades, eligibleGrades, disabled, onChange, onRe
           <TextField label="Link do Google Maps (opcional)" type="url" value={activity.maps_url ?? ''} disabled={disabled}
             helperText="Cole o link gerado pela opção Compartilhar no Google Maps."
             onChange={(event) => change({ ...activity, maps_url: event.target.value.trim() })}
+            slotProps={{ htmlInput: { maxLength: 2048 } }} />
+          <TextField label="Link para incorporar mapa (opcional)" type="url" value={activity.maps_embed_url ?? ''} disabled={disabled}
+            helperText="No Google Maps, use Compartilhar → Incorporar mapa e cole aqui o endereço do iframe, não o código HTML."
+            onChange={(event) => change({ ...activity, maps_embed_url: event.target.value.trim() })}
             slotProps={{ htmlInput: { maxLength: 2048 } }} />
           {fields(activity, change, 'instructor', 'Ministrante')}
           <Stack direction="row" spacing={2}>

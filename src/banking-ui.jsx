@@ -62,7 +62,7 @@ export function BankConfiguration({ csrf }) {
   const disabled = busy || saving;
   return <Stack spacing={2}>
     <div>
-      <Typography component="h1" variant="h4">Configuração bancária</Typography>
+      <Typography component="h1" variant="h4">Chaves de cobrança</Typography>
       <Typography color="text.secondary" sx={{ mt: 1 }}>
         Os dados são copiados para cada cobrança. O sistema gera um PIX BR Code com o valor e a referência daquela inscrição.
       </Typography>
