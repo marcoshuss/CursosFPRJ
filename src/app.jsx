@@ -141,7 +141,7 @@ function Login({ csrf }) {
   return <Container maxWidth="xs" sx={{ minHeight: '100dvh', display: 'grid', alignItems: 'center', py: 4 }}>
     <Paper elevation={1} sx={{ p: { xs: 3, sm: 4 } }}>
       <Typography color="primary" fontWeight={700}>Cursos FPRJ</Typography>
-      <Typography component="h1" variant="h4" sx={{ mt: 1, mb: 3 }}>Acesso administrativo</Typography>
+      <Typography component="h1" variant="h5" sx={{ mt: 1, mb: 3 }}>Acesso administrativo</Typography>
       <Stack component="form" onSubmit={submit} spacing={2}>
         {error && <Alert severity="error">{error}</Alert>}
         <TextField label="E-mail" name="email" type="email" autoComplete="username" required fullWidth />
